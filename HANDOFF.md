@@ -1,3 +1,12 @@
+## Browser caller contract 3.0 — 2026-12-04
+
+The monitor, chat, 3D, images, projects, history, jobs and telemetry declare the
+implemented version on their API requests. Native media links and saved image
+previews use the versioned Access Worker route. The Worker preserves HTTP Range
+and forwards unversioned browser traffic with its original version header.
+The Worker must precede the matching Pages assets when the Decider and
+caller-contract releases are ready.
+
 ## 4 December 2026 — server-routed chat
 
 All conversational modes request server routing for automatic reasoning. Chat and Research explicitly request text output, Research requires full search, and Agent explicitly enables its tools. Auto lets Token Gen choose the workflow. Auto and Agent use the signed project chat stream for owner-bound media. Model, reasoning, search and image tool overrides come from the user's selections. Web search offers Automatic, Always search and Off. Explicit Image mode still uses the native FLUX editor. The pending reply shows stream progress at desktop and phone widths. Generated media uses the existing signed Worker to check jobs and open the files returned by the API. Saved chats bind generated files to their assistant message.

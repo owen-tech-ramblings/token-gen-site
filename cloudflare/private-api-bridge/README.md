@@ -1,3 +1,11 @@
+The site implements Token Gen caller contract 3.0. Programmatic API requests send
+`X-Token-Gen-API-Version`. Native media and navigation use the same-origin
+`/api/private/v3.0/` read routes. The Worker accepts those explicit GET/HEAD
+paths, preserves Access identity, Range and response streams, and sends the
+matching upstream version. Unversioned requests retain the browser's original
+header, including an absent header. Deploy this Worker before the matching
+Pages assets when the coordinated API rollout is ready.
+
 # Token Gen private API bridge
 
 This Cloudflare Worker is the same-origin identity bridge for Token Gen's private conversations, projects, background jobs, 3D generation and media results.

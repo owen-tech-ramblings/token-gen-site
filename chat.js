@@ -1,7 +1,8 @@
-import { mediaResult, privateResultUrl } from "./chat-media-results.mjs";
+import { apiFetch, nativeMediaUrl } from "./api-caller-contract.mjs";
+import { mediaResult, privateResultUrl } from "./chat-media-results.mjs?v=caller-3.0";
 import { sourceReadingLabel, publicWebNotices, webSearchStatus } from "./chat-web-presentation.mjs?v=20261012-1";
 import { normalizeWebRouteOptions } from "./chat-web-options.mjs";
-import { requestChatStream } from "./chat-transport-options.mjs?v=20261204-decider";
+import { requestChatStream } from "./chat-transport-options.mjs?v=caller-3.0";
 import {
   mergeAgentActivity,
   resolveAgentContract,
@@ -11,7 +12,7 @@ import {
   buildChatClientErrorEvent,
   createChatRequestId,
   reportChatClientError,
-} from "./chat-error-telemetry.mjs?v=token-chat-error-telemetry-20260822-1";
+} from "./chat-error-telemetry.mjs?v=caller-3.0";
 import {
   DEFAULT_PROJECT_VIDEO_CONTRACT,
   formatVideoBytes,
@@ -770,7 +771,7 @@ function renderImageSourcePreview() {
     els.imageSourcePreview.innerHTML = "";
     return;
   }
-  const src = activeImageSource.previewUrl || activeImageSource.url || "";
+  const src = nativeMediaUrl(activeImageSource.previewUrl || activeImageSource.url || "");
   els.imageSourcePreview.innerHTML = `
     <div class="chat-image-source-card">
       ${src ? `<img src="${escapeHtml(src)}" alt="${escapeHtml(activeImageSource.name || "Selected source image")}" />` : ""}
@@ -794,7 +795,7 @@ function renderImageMaskPreview() {
     els.imageMaskPreview.innerHTML = "";
     return;
   }
-  const src = activeImageMask.previewUrl || activeImageMask.url || "";
+  const src = nativeMediaUrl(activeImageMask.previewUrl || activeImageMask.url || "");
   els.imageMaskPreview.innerHTML = `
     <div class="chat-image-source-card">
       ${src ? `<img src="${escapeHtml(src)}" alt="${escapeHtml(activeImageMask.name || "Selected edit mask")}" />` : ""}
@@ -1181,7 +1182,7 @@ function renderVisionPreview({ focus = null, announcement = "" } = {}) {
     chip.className = "chat-vision-chip";
 
     const preview = document.createElement("img");
-    preview.src = image.previewUrl || image.url || image.dataUrl || "";
+    preview.src = nativeMediaUrl(image.previewUrl || image.url || image.dataUrl || "");
     preview.alt = "";
 
     const details = document.createElement("div");
@@ -1306,7 +1307,7 @@ async function visionImageDataUrl(image) {
     ? `${HISTORY_API_PATH}/assets/${encodeURIComponent(image.assetId)}`
     : absoluteImageUrl(image.url || image.previewUrl);
   if (!url) throw new Error("An attached image is no longer available.");
-  const response = await fetch(url, { cache: "no-store", credentials: "include" });
+  const response = await apiFetch(nativeMediaUrl(url), { cache: "no-store", credentials: "include" });
   if (!response.ok) throw new Error(`Attached image could not be loaded: HTTP ${response.status}`);
   const file = new File([await response.blob()], image.name || "image", { type: image.mimeType || "image/png" });
   const prepared = await readVisionImage(file);
@@ -1321,7 +1322,7 @@ async function sourceImageDataUrl(source) {
   if (source?.image_base64) return source.image_base64;
   const url = absoluteImageUrl(source?.previewUrl || source?.url);
   if (!url) throw new Error("Source image URL is unavailable.");
-  const response = await fetch(url, { cache: "no-store" });
+  const response = await apiFetch(nativeMediaUrl(url), { cache: "no-store" });
   if (!response.ok) throw new Error(`Source image fetch failed: HTTP ${response.status}`);
   return readBlobAsDataUrl(await response.blob());
 }
@@ -1432,7 +1433,7 @@ async function historyRequest(path = "", options = {}) {
   }
   let response;
   try {
-    response = await fetch(`${HISTORY_API_PATH}${path}`, {
+    response = await apiFetch(`${HISTORY_API_PATH}${path}`, {
       ...options,
       headers,
       credentials: "include",
@@ -1517,7 +1518,7 @@ function renderBackgroundJobs() {
       : `${escapeHtml(job.kind || "image")}${escapeHtml(sample)} / ${escapeHtml(historyTimeLabel(job.updated_at))}`;
     return `
       <article class="chat-job-item" data-job-id="${escapeHtml(job.id)}">
-        ${isComplete ? `<img class="chat-job-thumbnail" src="${escapeHtml(outputUrl)}" alt="" loading="lazy" />` : `<div class="chat-job-placeholder${isActive ? " is-running" : ""}" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 4h16v16H4Z" /><path d="m4 16 5-5 4 4 3-3 4 4" /></svg></div>`}
+        ${isComplete ? `<img class="chat-job-thumbnail" src="${escapeHtml(nativeMediaUrl(outputUrl))}" alt="" loading="lazy" />` : `<div class="chat-job-placeholder${isActive ? " is-running" : ""}" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 4h16v16H4Z" /><path d="m4 16 5-5 4 4 3-3 4 4" /></svg></div>`}
         <div class="chat-job-copy">
           <div class="chat-job-heading">
             <strong>${escapeHtml(title)}</strong>
@@ -1535,7 +1536,7 @@ function renderBackgroundJobs() {
               <button class="chat-icon-button" type="button" data-job-download="${escapeHtml(job.id)}" title="Download result" aria-label="Download result">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M5 21h14" /></svg>
               </button>
-              <a class="chat-icon-button" href="${escapeHtml(outputUrl)}" target="_blank" rel="noopener noreferrer" title="Open result in new tab" aria-label="Open result in new tab">
+              <a class="chat-icon-button" href="${escapeHtml(nativeMediaUrl(outputUrl))}" target="_blank" rel="noopener noreferrer" title="Open result in new tab" aria-label="Open result in new tab">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9" /><path d="M18 13v6a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h6" /></svg>
               </a>` : ""}
             ${!isActive ? `<button class="chat-icon-button chat-job-dismiss" type="button" data-job-dismiss="${escapeHtml(job.id)}" title="Dismiss job" aria-label="Dismiss ${escapeHtml(title)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg></button>` : ""}
@@ -1550,7 +1551,7 @@ async function jobRequest(path = "", options = {}) {
   if (options.body && !headers.has("content-type")) headers.set("content-type", "application/json");
   let response;
   try {
-    response = await fetch(`${JOBS_API_PATH}${path}`, {
+    response = await apiFetch(`${JOBS_API_PATH}${path}`, {
       ...options,
       headers,
       credentials: "include",
@@ -1697,7 +1698,7 @@ async function projectRequest(path = "", options = {}) {
   }
   let response;
   try {
-    response = await fetch(`${PROJECTS_API_PATH}${path}`, {
+    response = await apiFetch(`${PROJECTS_API_PATH}${path}`, {
       ...options,
       headers,
       credentials: "include",
@@ -2250,7 +2251,7 @@ async function downloadProjectDocument(documentId) {
   if (!storedDocument || !active) return;
   setProjectStatus(`Preparing ${storedDocument.name}...`, "neutral");
   try {
-    const response = await fetch(`${PROJECTS_API_PATH}/${encodeURIComponent(active.id)}/documents/${encodeURIComponent(storedDocument.id)}/download`, {
+    const response = await apiFetch(`${PROJECTS_API_PATH}/${encodeURIComponent(active.id)}/documents/${encodeURIComponent(storedDocument.id)}/download`, {
       credentials: "include",
       cache: "no-store",
     });
@@ -3055,7 +3056,7 @@ function renderVisionMessage(message) {
     <div class="chat-vision-message${images.length > 1 ? " is-multiple" : ""}">
       ${images.map((image, index) => `
         <figure>
-          <img src="${escapeHtml(image.previewUrl || image.url || image.dataUrl || "")}" alt="${escapeHtml(image.name || `Attached image ${index + 1}`)}" loading="lazy" />
+          <img src="${escapeHtml(nativeMediaUrl(image.previewUrl || image.url || image.dataUrl || ""))}" alt="${escapeHtml(image.name || `Attached image ${index + 1}`)}" loading="lazy" />
           <figcaption>${escapeHtml(image.name || `Image ${index + 1}`)}</figcaption>
         </figure>
       `).join("")}
@@ -3089,7 +3090,7 @@ async function refreshMediaResult(messageId, artifact) {
   while (current()) {
     let result;
     try {
-      const res = await fetch(url, { credentials: "include", cache: "no-store" });
+      const res = await apiFetch(url, { credentials: "include", cache: "no-store" });
       const json = await res.json();
       if (!res.ok || json.ok === false) throw new Error(apiErrorMessage(json.error, `HTTP ${res.status}`));
       result = mediaResult(json);
@@ -3218,7 +3219,7 @@ function renderImageOutputs(message) {
         <div class="chat-image-grid">
           ${outputs.map((output, index) => `
             <figure class="chat-image-card">
-              <img src="${escapeHtml(output.url)}" alt="${escapeHtml(output.alt || `Generated image sample ${index + 1}`)}" loading="lazy" />
+              <img src="${escapeHtml(nativeMediaUrl(output.url))}" alt="${escapeHtml(output.alt || `Generated image sample ${index + 1}`)}" loading="lazy" />
               <figcaption>
                 <span>Sample ${index + 1}</span>
                 <span>${escapeHtml(output.size || "")}${output.quality ? ` / ${escapeHtml(output.quality)}` : ""}</span>
@@ -3232,7 +3233,7 @@ function renderImageOutputs(message) {
                 >Download</button>
                 <a
                   class="btn btn-icon"
-                  href="${escapeHtml(output.url)}"
+                  href="${escapeHtml(nativeMediaUrl(output.url))}"
                   target="_blank"
                   rel="noreferrer"
                   title="Open image in a new tab"
@@ -4101,7 +4102,7 @@ async function submitImageGeneration(prompt, settings, sampleIndex, signal) {
   const payload = buildImagePayload(prompt, settings, sampleIndex);
   const job = await createBackgroundJob("generation", payload, prompt, sampleIndex, settings.samples, signal);
   if (job) return { jobId: job.id, promptId: job.prompt_id, managed: true };
-  const res = await fetch(`${API_BASE}/api/image/generations`, {
+  const res = await apiFetch(`${API_BASE}/api/image/generations`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(payload),
@@ -4175,7 +4176,7 @@ async function downloadImage(url, filename) {
   const absoluteUrl = absoluteImageUrl(url);
   const safeName = filename || "token-gen-image.png";
   if (!absoluteUrl) throw new Error("Image URL is unavailable.");
-  const response = await fetch(absoluteUrl, { cache: "no-store" });
+  const response = await apiFetch(nativeMediaUrl(absoluteUrl), { cache: "no-store" });
   if (!response.ok) throw new Error(`Download failed: HTTP ${response.status}`);
   const blob = await response.blob();
   const objectUrl = URL.createObjectURL(blob);
@@ -4225,7 +4226,7 @@ async function submitImageEdit(prompt, settings, sampleIndex, source, sourceMode
   throwIfImageStopped(signal);
   const job = await createBackgroundJob("edit", payload, prompt, sampleIndex, settings.samples, signal);
   if (job) return { jobId: job.id, promptId: job.prompt_id, managed: true };
-  const res = await fetch(`${API_BASE}/api/image/edits`, {
+  const res = await apiFetch(`${API_BASE}/api/image/edits`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(payload),
@@ -4243,7 +4244,7 @@ async function submitImageUpscale(prompt, settings, sampleIndex, source, signal)
   throwIfImageStopped(signal);
   const job = await createBackgroundJob("upscale", payload, prompt, sampleIndex, settings.samples, signal);
   if (job) return { jobId: job.id, promptId: job.prompt_id, managed: true };
-  const res = await fetch(`${API_BASE}/api/image/upscale`, {
+  const res = await apiFetch(`${API_BASE}/api/image/upscale`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(payload),
@@ -4288,7 +4289,7 @@ async function pollImageGeneration(handle, signal) {
       if (job.status === "failed") throw new Error(job.error || "Image generation failed.");
       continue;
     }
-    const res = await fetch(`${API_BASE}/api/image/history/${encodeURIComponent(promptId)}`, {
+    const res = await apiFetch(`${API_BASE}/api/image/history/${encodeURIComponent(promptId)}`, {
       cache: "no-store",
       signal,
     });
@@ -5126,7 +5127,7 @@ els.thread.addEventListener("click", (event) => {
       .then(() => setStatus("Image download started", "good"))
       .catch((error) => {
         setStatus(`Download failed: ${error.message}`, "bad");
-        window.open(absoluteImageUrl(url), "_blank", "noopener,noreferrer");
+        window.open(nativeMediaUrl(absoluteImageUrl(url)), "_blank", "noopener,noreferrer");
       })
       .finally(() => {
         downloadButton.disabled = false;

@@ -1,3 +1,4 @@
+import { apiFetch } from "./api-caller-contract.mjs";
 const API_BASE = "https://token-gen-api.owenonthenet.com";
 
 export async function requestChatStream(payload, userId, loopback, fetchImpl = fetch, signal = undefined, requestId = undefined) {
@@ -33,7 +34,7 @@ export async function requestChatStream(payload, userId, loopback, fetchImpl = f
         ...(signal ? { signal } : {}),
       }];
   try {
-    return await fetchImpl(...request);
+    return await apiFetch(request[0], request[1], fetchImpl);
   } finally {
     body = "";
   }

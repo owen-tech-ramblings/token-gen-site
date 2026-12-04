@@ -1,3 +1,4 @@
+import { apiFetch } from "./api-caller-contract.mjs";
 // Isolated 3D consumer. Chat, image and video requests retain their existing paths.
 export const THREE_D_BASE = '/api/private/3d';
 export const ACTIVE = new Set(['IN_QUEUE', 'IN_PROGRESS', 'CANCEL_REQUESTED']);
@@ -51,7 +52,7 @@ export function requestIdentity(previous, digest, newKey) {
 }
 
 async function api(path, options = {}) {
-  const response = await fetch(path, { credentials: 'same-origin', redirect: 'error', ...options,
+  const response = await apiFetch(path, { credentials: 'same-origin', redirect: 'error', ...options,
     headers: { Accept: 'application/json', ...options.headers } });
   if (!response.ok) {
     const messages = { 401: 'Sign in to Token Gen again to access your models.', 403: 'This account cannot access that model.',
@@ -125,7 +126,7 @@ export function mountThreeD(doc = document) {
   async function download(job, format, button) {
     button.disabled = true;
     try {
-      const response = await fetch(jobPath(job.id, '/content?format=' + format), { credentials: 'same-origin', redirect: 'error' });
+      const response = await apiFetch(jobPath(job.id, '/content?format=' + format), { credentials: 'same-origin', redirect: 'error' });
       if (!response.ok) throw new Error(`Download failed (${response.status}).`);
       const bytes = await response.arrayBuffer();
       await verifyArtifact(bytes, job.artifacts[format]);

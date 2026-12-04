@@ -1,3 +1,4 @@
+import { apiFetch } from "./api-caller-contract.mjs";
 const CLIENT_ERROR_ENDPOINT = "/api/private/conversations/client-errors";
 
 const SAFE_SERVER_CODE = /^[a-z][a-z0-9_]{2,63}(?: \([a-z][a-z0-9_]{2,63}\))?$/;
@@ -49,13 +50,13 @@ export function buildChatClientErrorEvent({
 
 export async function reportChatClientError(event, fetchImpl = fetch) {
   try {
-    const response = await fetchImpl(CLIENT_ERROR_ENDPOINT, {
+    const response = await apiFetch(CLIENT_ERROR_ENDPOINT, {
       method: "POST",
       headers: { "content-type": "application/json" },
       credentials: "include",
       keepalive: true,
       body: JSON.stringify(event),
-    });
+    }, fetchImpl);
     return response.ok;
   } catch {
     return false;
