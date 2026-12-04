@@ -510,7 +510,7 @@ function routeRequest() {
     mode,
     agent: mode === "agent",
     toolOptions: mode === "auto" ? automaticMediaOptions() : undefined,
-    web: research || (mode !== "agent" && els.webSearch.value === "on"),
+    web: research || els.webSearch.value === "on",
     webDisabled: els.webSearch.value === "off",
     research,
     project: !image && Boolean(loadedActiveProject(projectState)),
@@ -560,7 +560,7 @@ function syncWebUI() {
   if (!els.webQuickToggle) return;
   const enabled = els.webSearch.value === "on";
   els.webQuickToggle.setAttribute("aria-pressed", String(enabled));
-  els.webQuickToggle.disabled = (!webSearchSupported && !enabled) || getMode() === "agent";
+  els.webQuickToggle.disabled = !webSearchSupported && !enabled;
   els.webQuickToggle.title = enabled ? "Always use web is on" : "Always use web for this chat";
 }
 
@@ -3453,7 +3453,12 @@ async function buildPayload(userId, projectContext = null, route = routeRequest(
 
   const payload = {
     model: els.model.value || undefined,
-    ...(route.mode === "auto" ? { routing: { mode: "auto", tool_options: route.toolOptions } } : {}),
+    routing: {
+      mode: "auto",
+      capabilities: route.mode === "auto" ? undefined : ["text"],
+      tool_options: route.toolOptions,
+    },
+    ...(route.mode === "chat" || route.research ? { agent: { enabled: false } } : {}),
     messages: [
       ...(systemParts.length ? [{ role: "system", content: systemParts.join("\n\n") }] : []),
       ...documentContext.evidenceMessages,
@@ -3463,8 +3468,8 @@ async function buildPayload(userId, projectContext = null, route = routeRequest(
     temperature: Number(els.temperature.value || 1.0),
     enable_thinking: route.enableThinking,
     web_search: {
-      enabled: route.web || (route.mode === "auto" && !route.webDisabled ? undefined : false),
-      research: route.research || undefined,
+      enabled: route.web || (route.webDisabled ? false : undefined),
+      research: route.mode === "auto" ? undefined : route.research,
       tavily_api_key: route.mode === "auto" ? undefined : els.webApiKey.value.trim() || undefined,
       fetch_mode: els.webFetchMode.value,
       max_results: route.maxResults,
@@ -3649,6 +3654,7 @@ async function loadWebSearchCapability() {
 }
 
 async function sendMessage(content, route = routeRequest()) {
+  const mayCreateArtifacts = route.mode === "auto" || route.agent;
   const sendViewAction = captureHistoryViewAction(historyState);
   const sendViewIsCurrent = () => historyViewActionIsCurrent(historyState, sendViewAction);
   if (!chatReady) {
@@ -3701,7 +3707,7 @@ async function sendMessage(content, route = routeRequest()) {
   messages.push(createMessage("user", content, { visionImages }));
   clearAttachedVisionImages({ release: false });
   renderMessages(true);
-  if (route.mode !== "auto") scheduleConversationSave(0);
+  if (!mayCreateArtifacts) scheduleConversationSave(0);
   els.send.disabled = true;
   els.input.disabled = true;
   setStatus(
@@ -3722,7 +3728,7 @@ async function sendMessage(content, route = routeRequest()) {
   let assistantIndex = null;
   try {
     let chatUserId;
-    if (route.mode !== "auto") {
+    if (!mayCreateArtifacts) {
       telemetryStage = "identity";
       const userIdentity = await awaitCurrentSendStep(
         sendViewIsCurrent,
@@ -3765,7 +3771,7 @@ async function sendMessage(content, route = routeRequest()) {
     const payload = preparedPayload.value;
     if (!projectScopeIsValid()) throw new Error(PROJECT_SCOPE_RETRY_MESSAGE);
     assistantIndex = appendAssistantMessage("", { awaitingReply: true });
-    if (route.mode === "auto") {
+    if (mayCreateArtifacts) {
       const retention = historyState.available ? historyState.currentRetention : "none";
       payload.artifact_context = { retention };
       if (retention !== "none") {
@@ -3847,7 +3853,7 @@ async function sendMessage(content, route = routeRequest()) {
         } catch {
           continue;
         }
-        const hasAgentActivity = (route.agent || route.mode === "auto") && (
+        const hasAgentActivity = mayCreateArtifacts && (
           chunk.type === "agent_step"
           || chunk.type === "tool_result"
           || Array.isArray(chunk.agent_trace)

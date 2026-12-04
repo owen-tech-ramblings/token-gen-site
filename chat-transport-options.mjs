@@ -8,7 +8,8 @@ export async function requestChatStream(payload, userId, loopback, fetchImpl = f
   } finally {
     delete payload.project_media;
   }
-  const privateStream = hasProjectMedia || payload.routing?.mode === "auto";
+  const mayCreateArtifacts = payload.routing?.mode === "auto" && payload.agent?.enabled !== false;
+  const privateStream = hasProjectMedia || mayCreateArtifacts;
   const request = privateStream
     ? ["/api/private/projects/chat/stream", {
         method: "POST",

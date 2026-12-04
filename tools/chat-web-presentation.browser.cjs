@@ -28,6 +28,7 @@ const server = http.createServer((req, res) => {
         let data = {ok:true};
         if (pathname.endsWith('/image/view')) return route.fulfill({status:200,contentType:'image/png',body:Buffer.from(sourceImage.split(',')[1],'base64')});
         if (pathname.endsWith('/chat/models')) data = {ok:true,data:{data:[{id:'fixture-model',name:'Fixture model'}]},default_model:'fixture-model',capabilities:{vision:{available:true}}};
+        else if (pathname.endsWith('/agent.json')) data = {agent_integration:{chat:{optional_request_field:'agent',enabled_value:{enabled:true}},streaming:{safe_event_names:['agent_step','tool_result']},guarantees:{hidden_reasoning_in_trace:false,shell_access:false}}};
         else if (pathname.endsWith('/web-search/health')) data = {ok:true,data:{available:true,default_enabled:true,research_available:true,unmetered_available:true,fetch_modes:{direct:true}}};
         else if (pathname.endsWith('/conversations')) data = {ok:true,conversations:[saved],preferences:{retention:'none'}};
         else if (pathname.endsWith('/conversations/saved-warriors')) {
@@ -40,7 +41,8 @@ const server = http.createServer((req, res) => {
           data = {ok:true,job:{id:'voice-123',status:'COMPLETED',audio_url:'/api/tts/generations/voice-123/audio'}};
         } else if (pathname.endsWith('/chat/stream')) {
           const payload = route.request().postDataJSON();
-          assert.equal(pathname, payload.routing ? '/api/private/projects/chat/stream' : '/api/chat/stream');
+          const usesTools = ['auto','agent'].includes(payload.metadata.requested_mode);
+          assert.equal(pathname, usesTools ? '/api/private/projects/chat/stream' : '/api/chat/stream');
           requests.push(payload);
           const context = {provider:'searxng',fetch_mode:'direct',query:'Warriors schedule',research:{enabled:true,pages_with_full_text:2,chunks_selected:30,locally_compacted:true},sources:[
             {index:1,title:'Official schedule',url:'https://www.nba.com/team/1610612744/warriors/schedule',fetched:true,extraction_method:'trafilatura',content_coverage:'complete'},
@@ -155,6 +157,27 @@ const server = http.createServer((req, res) => {
       assert.equal(requests[3].web_search.enabled, true);
       assert.equal(requests[3].web_search.research, true);
       assert.equal(requests[3].enable_thinking, false);
+      assert.deepEqual(requests[3].routing, {mode:'auto',capabilities:['text']});
+      assert.deepEqual(requests[3].agent, {enabled:false});
+
+      await page.locator('#chatSettingsOpen').click();
+      await page.locator('#chatReasoning').selectOption('auto');
+      await page.locator('#chatWebSearch').selectOption('auto');
+      await page.locator('#chatSettingsClose').click();
+      for (const mode of ['chat','research','agent']) {
+        await page.locator(`[data-chat-mode="${mode}"]`).click();
+        await page.locator('#chatInput').fill('Explain the opening schedule.');
+        await page.locator('#chatSend').click();
+        await page.waitForFunction(() => !document.querySelector('#chatSend').disabled);
+        const request = requests.at(-1);
+        assert.equal(request.metadata.requested_mode, mode);
+        assert.deepEqual(request.routing, {mode:'auto',capabilities:['text']});
+        assert.equal(request.enable_thinking, undefined);
+        assert.deepEqual(request.agent, {enabled:mode === 'agent'});
+        assert.equal(request.web_search.research, mode === 'research');
+        assert.equal(request.web_search.enabled, mode === 'research' ? true : undefined);
+        if (mode === 'agent') assert.equal(request.artifact_context.conversation_id, saved.id);
+      }
       assert.deepEqual(errors, []);
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       console.log(`Server routing, progress, media and source history passed at ${viewport.width}x${viewport.height}`);
