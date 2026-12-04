@@ -2,7 +2,7 @@
 
 Auto sends the conversation to the signed project chat stream using `routing.mode = auto`. Token Gen chooses search depth, reasoning and tools. Model, reasoning, search and image tool overrides come from the user's selections. Web search offers Automatic, Always search and Off. Explicit Image mode still uses the native FLUX editor. The pending reply shows stream progress at desktop and phone widths. Generated media uses the existing signed Worker to check jobs and open the files returned by the API. Saved chats bind generated files to their assistant message.
 
-The desktop and phone fixture passed with `node tools/chat-web-presentation.browser.cjs`. Signed transport and file retrieval passed with `node --test --test-name-pattern='^Auto and project streams' tools/chat-transport-options.test.mjs`. The explicit edit neighbour passed with `node --test --test-name-pattern='^FLUX 3 edits preserve' tools/chat-flux3.test.mjs`. The checks use fixture streams and jobs. Integration depends on the server's Decider release and the updated Worker.
+The desktop and phone fixture passed with `node tools/chat-web-presentation.browser.cjs`. Signed transport and file retrieval passed with `node --test --test-name-pattern='^Auto and project streams' tools/chat-transport-options.test.mjs`. The explicit edit neighbour passed with `node --test --test-name-pattern='^FLUX 3 edits preserve' tools/chat-flux3.test.mjs`. The checks use fixture streams and jobs. Integration uses the server's Decider release and its owner-scoped `/api/jobs/media-results/` reads through the deployed Worker.
 
 ## FLUX 3 image client — 2026-10-17
 

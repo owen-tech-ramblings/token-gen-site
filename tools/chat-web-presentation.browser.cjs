@@ -36,7 +36,7 @@ const server = http.createServer((req, res) => {
         }
         else if (pathname.endsWith('/projects')) data = {ok:true,projects:[]};
         else if (pathname.endsWith('/jobs')) data = {ok:true,jobs:[]};
-        else if (pathname === '/api/private/tts/generations/voice-123') {
+        else if (pathname === '/api/private/jobs/media-results/tts/generations/voice-123') {
           data = {ok:true,job:{id:'voice-123',status:'COMPLETED',audio_url:'/api/tts/generations/voice-123/audio'}};
         } else if (pathname.endsWith('/chat/stream')) {
           const payload = route.request().postDataJSON();
@@ -116,7 +116,7 @@ const server = http.createServer((req, res) => {
       const speech = page.getByRole('link', {name:'Open audio'});
       await speech.waitFor();
       assert.match(await page.locator('.chat-message-assistant .chat-content').last().innerText(), /Later step failed/);
-      assert.equal(await speech.getAttribute('href'), '/api/private/tts/generations/voice-123/audio');
+      assert.equal(await speech.getAttribute('href'), '/api/private/jobs/media-results/tts/generations/voice-123/audio');
       assert.equal(requests.length, 2);
       assert.deepEqual(requests[1].routing, {mode:'auto',tool_options:{generate_image:{quality:'high'},edit_image:{quality:'high'}}});
       assert.equal(requests[1].web_search.enabled, true);

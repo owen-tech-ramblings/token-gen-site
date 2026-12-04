@@ -2,7 +2,7 @@
 
 Auto sends the conversation to the signed project chat stream using `routing.mode = auto`. Token Gen chooses search depth, reasoning and tools. Model, reasoning, search and image tool overrides come from the user's selections. Web search offers Automatic, Always search and Off. Explicit Image mode still uses the native FLUX editor. The pending reply shows stream progress at desktop and phone widths. Generated media uses the existing signed Worker to check jobs and open the files returned by the API. Saved chats bind generated files to their assistant message.
 
-Deploy the reviewed `token-gen-private-api` Worker with `cloudflare/private-api-bridge/wrangler.jsonc`, retain the preceding Worker version, then verify the Pages deployment through its existing cutover. API discovery is `https://token-gen-api.owenonthenet.com/api/agent.json`. The signed browser integration uses `https://token-gen.owenonthenet.com/chat.html`. Candidate checks and commands are in CURRENT_STATE.md. The candidate was checked on fixtures without submitting a paid media job.
+The existing `token-gen-private-api` Worker already forwards the signed jobs and projects routes. Release this site through the Pages cutover after the server deploys its Decider and owner-scoped media result reads. API discovery is `https://token-gen-api.owenonthenet.com/api/agent.json`. The signed browser integration uses `https://token-gen.owenonthenet.com/chat.html`. Candidate checks and commands are in CURRENT_STATE.md. The candidate was checked on fixtures without submitting a paid media job.
 
 ## FLUX 3 image client — 2026-10-17
 

@@ -6,7 +6,7 @@ The route is deliberately limited to `token-gen.owenonthenet.com/api/private/*`.
 
 Auto and project-media turns use `/api/private/projects/chat/stream` with the original request ID and signed Access identity. Other chat transports keep their existing routes.
 
-The Worker forwards GET and HEAD for individual image history and image files, speech and video job status and content, and generated artifact content. The API validates ownership on each read. The Worker uses the same list of result paths as the browser.
+The browser reads returned media through `/api/private/jobs/media-results/` and the existing jobs mapping. Token Gen validates the result route, request method and job owner before returning status or content. File queries and Range headers pass through the bridge.
 
 The 3D panel maps `/api/private/3d/*` to `/api/3d/*`, retaining Idempotency-Key
 and Range headers. Downloads and saved jobs use the same signed owner identity.

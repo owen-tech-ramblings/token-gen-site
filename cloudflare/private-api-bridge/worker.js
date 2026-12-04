@@ -1,5 +1,3 @@
-import { isMediaResultPath } from "../../chat-media-results.mjs";
-
 const PRIVATE_PREFIX = "/api/private";
 const PRIVATE_RESOURCES = new Set(["conversations", "projects", "jobs", "3d"]);
 const SITE_HOST = "token-gen.owenonthenet.com";
@@ -25,8 +23,7 @@ export default {
 
     const relativePath = incoming.pathname.slice(PRIVATE_PREFIX.length);
     const resource = relativePath.split("/").filter(Boolean)[0];
-    const readResult = ["GET", "HEAD"].includes(request.method) && isMediaResultPath("/api" + relativePath);
-    if (!PRIVATE_RESOURCES.has(resource) && !readResult) {
+    if (!PRIVATE_RESOURCES.has(resource)) {
       return json(404, "not_found", "Private Token Gen route not found.");
     }
 

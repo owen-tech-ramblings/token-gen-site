@@ -7,7 +7,7 @@ async function loadTransport() {
   return import("../chat-transport-options.mjs");
 }
 
-test("Auto and project streams share signed transport and generated files use read-only result routes", async () => {
+test("Auto and project streams share signed transport and generated files use the owner-scoped jobs route", async () => {
   const { requestChatStream } = await loadTransport();
   const origin = "https://token-gen.owenonthenet.com";
   const videoId = "a".repeat(32);
@@ -43,11 +43,9 @@ test("Auto and project streams share signed transport and generated files use re
       const headers = {"Cf-Access-Jwt-Assertion": "signed-user", Range: "bytes=0-9"};
       assert.equal((await worker.fetch(new Request(endpoint, {headers}))).status, 200);
       assert.equal(requests.at(-1).init.headers.get("range"), "bytes=0-9");
-      assert.equal(requests.at(-1).url, "https://token-gen-api.owenonthenet.com" + apiPath);
+      assert.equal(requests.at(-1).url, "https://token-gen-api.owenonthenet.com/api/jobs/media-results/" + apiPath.slice("/api/".length));
+      assert.equal(requests.at(-1).init.method, "GET");
       assert.equal((await worker.fetch(new Request(endpoint))).status, 401);
-      if (!apiPath.startsWith("/api/3d/")) {
-        assert.equal((await worker.fetch(new Request(endpoint, {method: "DELETE", headers}))).status, 404);
-      }
     }
     assert.equal(privateResultUrl("https://example.com/api/image/view"), "");
     assert.equal(privateResultUrl(`/api/video/generations/${videoId}/cancel`), "");
