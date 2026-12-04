@@ -1,12 +1,13 @@
 const API_ORIGIN = "https://token-gen-api.owenonthenet.com";
-const RESULT_PATH = /^\/api\/(?:image\/(?:view|history\/[\w-]+)|tts\/generations\/[\w-]+(?:\/audio)?|(?:video|3d)\/generations\/[a-f0-9]{32}(?:\/content)?|artifacts\/[a-f0-9-]{36}\/content)$/;
+const RESULT_PATH = /^\/api\/(?:image\/(?:view|history\/[a-zA-Z0-9][\w:-]*)|tts\/generations\/[a-zA-Z0-9][\w:-]*(?:\/audio)?|(?:video|3d)\/generations\/[a-f0-9]{32}(?:\/content)?|artifacts\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\/content)$/;
 
 export function privateResultUrl(value) {
   if (typeof value !== "string" || !value) return "";
   try {
     const url = new URL(value, API_ORIGIN);
-    if (url.origin !== API_ORIGIN || !RESULT_PATH.test(url.pathname)) return "";
-    return url.pathname.replace("/api/", "/api/private/jobs/media-results/") + url.search;
+    const path = url.pathname.replace(/%3a/gi, ":");
+    if (url.origin !== API_ORIGIN || !RESULT_PATH.test(path)) return "";
+    return path.replace("/api/", "/api/private/jobs/media-results/") + url.search;
   } catch {
     return "";
   }

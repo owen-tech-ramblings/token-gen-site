@@ -35,7 +35,7 @@ test("Auto and project streams share signed transport and generated files use th
     }
     const routes = [
       "/api/image/history/image-1", "/api/image/view?filename=one.png",
-      "/api/tts/generations/voice-1/audio", `/api/video/generations/${videoId}/content?format=delivery`,
+      "/api/tts/generations/local:voice-1/audio", `/api/video/generations/${videoId}/content?format=delivery`,
       `/api/3d/generations/${videoId}/content?format=glb`, "/api/artifacts/01234567-89ab-cdef-0123-456789abcdef/content"
     ];
     for (const apiPath of routes) {
@@ -47,6 +47,7 @@ test("Auto and project streams share signed transport and generated files use th
       assert.equal(requests.at(-1).init.method, "GET");
       assert.equal((await worker.fetch(new Request(endpoint))).status, 401);
     }
+    assert.equal(privateResultUrl("/api/tts/generations/local%3Avoice-1/audio?artifact=original"), "/api/private/jobs/media-results/tts/generations/local:voice-1/audio?artifact=original");
     assert.equal(privateResultUrl("https://example.com/api/image/view"), "");
     assert.equal(privateResultUrl(`/api/video/generations/${videoId}/cancel`), "");
     const result = mediaResult({job: {status: "COMPLETED", artifacts: {
