@@ -7,6 +7,11 @@ and forwards unversioned browser traffic with its original version header.
 The Worker must precede the matching Pages assets when the Decider and
 caller-contract releases are ready.
 
+All four `node --test tools/chat-transport-options.test.mjs` cases passed.
+`node tools/chat-web-presentation.browser.cjs` passed at 1365×900 and 390×844,
+including the signed media poll, native audio link and saved source history.
+The checks used local fixtures.
+
 ## 4 December 2026 — server-routed chat
 
 All conversational modes request server routing for automatic reasoning. Chat and Research explicitly request text output, Research requires full search, and Agent explicitly enables its tools. Auto lets Token Gen choose the workflow. Auto and Agent use the signed project chat stream for owner-bound media. Model, reasoning, search and image tool overrides come from the user's selections. Web search offers Automatic, Always search and Off. Explicit Image mode still uses the native FLUX editor. The pending reply shows stream progress at desktop and phone widths. Generated media uses the existing signed Worker to check jobs and open the files returned by the API. Saved chats bind generated files to their assistant message.
