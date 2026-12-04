@@ -16,37 +16,83 @@ const server = http.createServer((req, res) => {
       const page = await browser.newPage({viewport});
       const errors = []; page.on('pageerror', error => errors.push(error.message));
       const requests = [];
+      const sourceImage = await page.evaluate(() => { const canvas = document.createElement('canvas'); canvas.width = canvas.height = 1; return canvas.toDataURL(); });
       const saved = {id:'saved-warriors',title:'Saved Warriors schedule',retention:'30_days',version:1,messages:[
         {role:'user',content:'What are the Warriors first five games?'},
-        {role:'assistant',content:'The saved schedule uses US ET.',web_context:{query:'Warriors opening five schedule',sources:[
+        {role:'assistant',content:'The saved schedule uses US ET.',images:[{filename:'schedule.png',url:'/api/image/view?filename=schedule.png'}],web_context:{query:'Warriors opening five schedule',sources:[
           {index:1,title:'Official saved schedule',url:'https://www.nba.com/warriors/schedule'},
         ]}},
       ]};
       await page.route('**/api/**', async route => {
         const pathname = new URL(route.request().url()).pathname;
         let data = {ok:true};
-        if (pathname.endsWith('/chat/models')) data = {ok:true,data:{data:[{id:'fixture-model',name:'Fixture model'}]},default_model:'fixture-model'};
+        if (pathname.endsWith('/image/view')) return route.fulfill({status:200,contentType:'image/png',body:Buffer.from(sourceImage.split(',')[1],'base64')});
+        if (pathname.endsWith('/chat/models')) data = {ok:true,data:{data:[{id:'fixture-model',name:'Fixture model'}]},default_model:'fixture-model',capabilities:{vision:{available:true}}};
         else if (pathname.endsWith('/web-search/health')) data = {ok:true,data:{available:true,default_enabled:true,research_available:true,unmetered_available:true,fetch_modes:{direct:true}}};
         else if (pathname.endsWith('/conversations')) data = {ok:true,conversations:[saved],preferences:{retention:'none'}};
-        else if (pathname.endsWith('/conversations/saved-warriors')) data = {ok:true,conversation:saved};
+        else if (pathname.endsWith('/conversations/saved-warriors')) {
+          if (route.request().method() === 'PUT') Object.assign(saved, route.request().postDataJSON());
+          data = {ok:true,conversation:saved};
+        }
         else if (pathname.endsWith('/projects')) data = {ok:true,projects:[]};
         else if (pathname.endsWith('/jobs')) data = {ok:true,jobs:[]};
-        else if (pathname.endsWith('/chat/stream')) {
-          requests.push(route.request().postDataJSON());
+        else if (pathname === '/api/private/tts/generations/voice-123') {
+          data = {ok:true,job:{id:'voice-123',status:'COMPLETED',audio_url:'/api/tts/generations/voice-123/audio'}};
+        } else if (pathname.endsWith('/chat/stream')) {
+          const payload = route.request().postDataJSON();
+          assert.equal(pathname, payload.routing ? '/api/private/projects/chat/stream' : '/api/chat/stream');
+          requests.push(payload);
           const context = {provider:'searxng',fetch_mode:'direct',query:'Warriors schedule',research:{enabled:true,pages_with_full_text:2,chunks_selected:30,locally_compacted:true},sources:[
             {index:1,title:'Official schedule',url:'https://www.nba.com/team/1610612744/warriors/schedule',fetched:true,extraction_method:'trafilatura',content_coverage:'complete'},
             {index:2,title:'Schedule details',url:'https://example.com/details',fetched:true,content_coverage:'partial'},
             {index:3,title:'Search preview',url:'https://example.com/preview',fetched:false,content_coverage:'snippet_only'},
           ],warnings:['The unmetered balanced SearXNG service performed the search directly.','Local embedding was unavailable; research evidence used lexical ranking.','[3] The page could not be read; only its search snippet is available.']};
-          const events = [{type:'web_context',data:context},{choices:[{delta:{content:'The opening schedule is available here [1].'},finish_reason:'stop'}]}];
+          const events = requests.length === 2
+            ? [{type:'tool_result',tool:'generate_speech',status:'ok',call_id:'voice-call',elapsed_ms:10},
+               {agent_artifacts:[{tool:'generate_speech',job_id:'voice-123',poll_url:'/api/tts/generations/voice-123'}]}]
+            : [{type:'web_context',data:context},{choices:[{delta:{content:'The opening schedule is available here [1].'},finish_reason:'stop'}]}];
+          if (requests.length === 2) events.push({error:{message:'Later step failed'}});
           return route.fulfill({status:200,contentType:'text/event-stream',body:events.map(event=>'data: '+JSON.stringify(event)+'\n\n').join('')+'data: [DONE]\n\n'});
         }
         await route.fulfill({status:200,json:data});
+      });
+      // Hold the first answer after a real SSE progress event so the pending UI is observable.
+      await page.addInitScript(() => {
+        const realFetch = window.fetch.bind(window);
+        let firstStream = true;
+        window.fetch = async (url, options) => {
+          const response = await realFetch(url, options);
+          if (!firstStream || !String(url).endsWith('/chat/stream')) return response;
+          firstStream = false;
+          const stream = new ReadableStream({
+            start(controller) {
+              const frame = {type:'progress',stage:'web_search',message:'Checking current sources...'};
+              controller.enqueue(new TextEncoder().encode('data: ' + JSON.stringify(frame) + '\n\n'));
+              window.finishFixtureAnswer = async () => {
+                controller.enqueue(new Uint8Array(await response.arrayBuffer()));
+                controller.close();
+              };
+            },
+          });
+          return new Response(stream, {headers:response.headers});
+        };
       });
       await page.goto(`http://127.0.0.1:${server.address().port}/chat.html`);
       await page.waitForFunction(() => !document.querySelector('#chatSend').disabled);
       await page.locator('#chatInput').fill('What are the first five Warriors games this NBA season?');
       await page.locator('#chatSend').click();
+      const progress = page.getByText('Checking current sources...', {exact:true}).and(page.locator('[data-response-progress]'));
+      await progress.waitFor({state:'visible'});
+      assert(await progress.evaluate(el => el.getBoundingClientRect().right <= innerWidth));
+      assert.deepEqual(requests[0].routing, {mode:'auto'});
+      assert.deepEqual(requests[0].artifact_context, {retention:'none'});
+      assert.equal(requests[0].metadata.user_id, undefined);
+      assert.equal(requests[0].web_search.enabled, undefined);
+      assert.equal(requests[0].web_search.research, undefined);
+      assert.equal(requests[0].web_search.tavily_api_key, undefined);
+      assert.equal(requests[0].model, undefined);
+      assert.equal(requests[0].enable_thinking, undefined);
+      await page.evaluate(() => window.finishFixtureAnswer());
       const sources = page.locator('.chat-web-context');
       await sources.locator('summary').waitFor();
       await sources.locator('summary').click();
@@ -57,29 +103,61 @@ const server = http.createServer((req, res) => {
       assert.equal(await sources.locator('a').first().getAttribute('href'), 'https://www.nba.com/team/1610612744/warriors/schedule');
       assert.equal(await page.locator('#chatWebStatus').textContent(), 'Web search is available.');
       await page.waitForFunction(() => !document.querySelector('#chatSend').disabled);
-      await page.locator('#chatInput').fill('Convert the times from US ET to AUS Syd time zone.');
+      assert.equal(await page.locator('[data-response-progress]').count(), 0);
+      await page.locator('#chatSettingsOpen').click();
+      await page.locator('#chatModel').selectOption('fixture-model');
+      await page.locator('#chatReasoning').selectOption('off');
+      await page.locator('#chatWebSearch').selectOption('on');
+      await page.locator('#chatImageQuality').selectOption('high');
+      await page.locator('#chatSettingsClose').click();
+      await page.locator('#chatInput').fill('Convert the times from US ET to AUS Syd time zone, then narrate the schedule.');
       await page.locator('#chatSend').click();
       await page.waitForFunction(() => !document.querySelector('#chatSend').disabled);
+      const speech = page.getByRole('link', {name:'Open audio'});
+      await speech.waitFor();
+      assert.match(await page.locator('.chat-message-assistant .chat-content').last().innerText(), /Later step failed/);
+      assert.equal(await speech.getAttribute('href'), '/api/private/tts/generations/voice-123/audio');
       assert.equal(requests.length, 2);
+      assert.deepEqual(requests[1].routing, {mode:'auto',tool_options:{generate_image:{quality:'high'},edit_image:{quality:'high'}}});
+      assert.equal(requests[1].web_search.enabled, true);
+      assert.equal(requests[1].model, 'fixture-model');
+      assert.equal(requests[1].enable_thinking, false);
       const previousAnswer = requests[1].messages.find(message => message.role === 'assistant');
       assert.equal(previousAnswer.web_context?.query, 'Warriors schedule');
       assert.equal(previousAnswer.web_context.sources[0].url, 'https://www.nba.com/team/1610612744/warriors/schedule');
       assert.equal(previousAnswer.content, 'The opening schedule is available here [1].');
       assert.equal(requests[1].messages.filter(message => message.role === 'user').at(-1).content,
-        'Convert the times from US ET to AUS Syd time zone.');
+        'Convert the times from US ET to AUS Syd time zone, then narrate the schedule.');
       if (await page.locator('#chatRailOpen').isVisible()) await page.locator('#chatRailOpen').click();
       await page.locator('[data-history-open="saved-warriors"]').click();
       await page.getByText('The saved schedule uses US ET.', {exact:true}).waitFor();
-      await page.locator('#chatInput').fill('Show them in Sydney time.');
+      await page.locator('[data-image-iterate]').click();
+      await page.locator('[data-chat-mode="auto"]').click();
+      await page.locator('#chatWebQuickToggle').click();
+      await page.locator('#chatInput').fill('Make this image blue.');
       await page.locator('#chatSend').click();
       await page.waitForFunction(() => !document.querySelector('#chatSend').disabled);
       assert.equal(requests.length, 3);
+      assert.equal(requests[2].web_search.enabled, false);
+      const editParts = requests[2].messages.filter(message => message.role === 'user').at(-1).content;
+      assert.equal(editParts[0].text, 'Make this image blue.');
+      assert.equal(editParts.find(part => part.type === 'image_url').image_url.url, sourceImage);
+      assert.equal(requests[2].artifact_context.conversation_id, saved.id);
+      assert(saved.messages.some(message => message.role === 'assistant' && message.id === requests[2].artifact_context.message_id));
+      assert.equal(requests[2].artifact_context.retention, '30_days');
       const restoredAnswer = requests[2].messages.find(message => message.role === 'assistant');
       assert.equal(restoredAnswer.web_context.query, 'Warriors opening five schedule');
       assert.equal(restoredAnswer.web_context.sources[0].url, 'https://www.nba.com/warriors/schedule');
+      await page.locator('[data-chat-mode="research"]').click();
+      await page.locator('#chatInput').fill('Check the official sources.');
+      await page.locator('#chatSend').click();
+      await page.waitForFunction(() => !document.querySelector('#chatSend').disabled);
+      assert.equal(requests[3].web_search.enabled, true);
+      assert.equal(requests[3].web_search.research, true);
+      assert.equal(requests[3].enable_thinking, false);
       assert.deepEqual(errors, []);
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-      console.log(`Public sources passed at ${viewport.width}x${viewport.height}`);
+      console.log(`Server routing, progress, media and source history passed at ${viewport.width}x${viewport.height}`);
       await page.close();
     }
   } finally { await browser.close(); await new Promise(resolve => server.close(resolve)); }

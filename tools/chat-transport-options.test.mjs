@@ -1,9 +1,64 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import worker from "../cloudflare/private-api-bridge/worker.js";
+import { mediaResult, privateResultUrl } from "../chat-media-results.mjs";
 
 async function loadTransport() {
   return import("../chat-transport-options.mjs");
 }
+
+test("Auto and project streams share signed transport and generated files use read-only result routes", async () => {
+  const { requestChatStream } = await loadTransport();
+  const origin = "https://token-gen.owenonthenet.com";
+  const videoId = "a".repeat(32);
+  const requests = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    requests.push({url: String(url), init});
+    return new Response("ok");
+  };
+  try {
+    for (const payload of [{routing: {mode: "auto"}}, {project_media: [{reference: "opaque"}]}]) {
+      const fetchBridge = async (url, options) => {
+        assert.equal(url, "/api/private/projects/chat/stream");
+        assert.equal(options.credentials, "include");
+        assert.equal(options.headers["x-token-gen-user"], undefined);
+        const headers = { ...options.headers, "Cf-Access-Jwt-Assertion": "signed-user" };
+        return worker.fetch(new Request(origin + url, {...options, headers}));
+      };
+      await requestChatStream(payload, "browser-label", false, fetchBridge, undefined, "turn-1");
+      const {url, init} = requests.at(-1);
+      assert.equal(url, "https://token-gen-api.owenonthenet.com/api/projects/chat/stream");
+      assert.equal(init.headers.get("x-token-gen-site-access-jwt"), "signed-user");
+      assert.equal(init.headers.get("idempotency-key"), "turn-1");
+      assert.equal("project_media" in payload, false);
+    }
+    const routes = [
+      "/api/image/history/image-1", "/api/image/view?filename=one.png",
+      "/api/tts/generations/voice-1/audio", `/api/video/generations/${videoId}/content?format=delivery`,
+      `/api/3d/generations/${videoId}/content?format=glb`, "/api/artifacts/01234567-89ab-cdef-0123-456789abcdef/content"
+    ];
+    for (const apiPath of routes) {
+      const endpoint = origin + privateResultUrl(apiPath);
+      const headers = {"Cf-Access-Jwt-Assertion": "signed-user", Range: "bytes=0-9"};
+      assert.equal((await worker.fetch(new Request(endpoint, {headers}))).status, 200);
+      assert.equal(requests.at(-1).init.headers.get("range"), "bytes=0-9");
+      assert.equal(requests.at(-1).url, "https://token-gen-api.owenonthenet.com" + apiPath);
+      assert.equal((await worker.fetch(new Request(endpoint))).status, 401);
+      if (!apiPath.startsWith("/api/3d/")) {
+        assert.equal((await worker.fetch(new Request(endpoint, {method: "DELETE", headers}))).status, 404);
+      }
+    }
+    assert.equal(privateResultUrl("https://example.com/api/image/view"), "");
+    assert.equal(privateResultUrl(`/api/video/generations/${videoId}/cancel`), "");
+    const result = mediaResult({job: {status: "COMPLETED", artifacts: {
+      glb: {content_url: routes[4]}, stl: {content_url: routes[4].replace("glb", "stl")},
+    }}});
+    assert.deepEqual(result.files.map(item => item.label), ["glb", "stl"]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
 
 test("project media selects private credentials without browser identity and clears after success", async () => {
   const { requestChatStream } = await loadTransport();

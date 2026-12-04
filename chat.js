@@ -1,11 +1,12 @@
+import { mediaResult, privateResultUrl } from "./chat-media-results.mjs";
 import { sourceReadingLabel, publicWebNotices, webSearchStatus } from "./chat-web-presentation.mjs?v=20261012-1";
 import { normalizeWebRouteOptions } from "./chat-web-options.mjs";
-import { requestChatStream } from "./chat-transport-options.mjs?v=token-chat-error-telemetry-20260822-1";
+import { requestChatStream } from "./chat-transport-options.mjs?v=20261204-decider";
 import {
   mergeAgentActivity,
   resolveAgentContract,
   withAgentRequest,
-} from "./chat-agent-options.mjs?v=token-chat-agent-mode-20260825-1";
+} from "./chat-agent-options.mjs?v=20261204-decider";
 import {
   buildChatClientErrorEvent,
   createChatRequestId,
@@ -398,13 +399,6 @@ const IMAGE_ORIENTATION_LABELS = {
   portrait: "Portrait",
   landscape: "Landscape",
 };
-const IMAGE_INTENT_PATTERN = /\b(create|generate|make|draw|render|paint|illustrate|design)\b[^.?!\n]{0,80}\b(image|picture|photo|illustration|art|poster|logo|scene|wallpaper|avatar)\b|\b(image|picture|photo|illustration|art|poster|logo|scene|wallpaper|avatar)\b[^.?!\n]{0,80}\b(create|generate|make|draw|render|paint|illustrate|design)\b/i;
-const DIRECT_IMAGE_COMMAND_PATTERN = /^\s*(draw|paint|illustrate|render)\b/i;
-const IMAGE_EDIT_INTENT_PATTERN = /\b(edit|change|modify|remove|replace|add|restyle|transform|enhance|upscale|improve|retouch|recolour|recolor|iterate|variation|another version|try again|make (?:this|it)|turn (?:this|it))\b/i;
-const CURRENT_WEB_INTENT_PATTERN = /\b(latest|current|currently|today|tonight|right now|live|recent|news|weather|forecast|price|score|standings|results?|release|version|updated?|this week|this month|as of)\b/i;
-const EXPLICIT_WEB_INTENT_PATTERN = /\b(search (?:the )?web|search online|browse|look (?:this )?up|on the internet|online sources?|web sources?|cite (?:your )?sources?|with citations?|fact[- ]?check|research)\b|https?:\/\//i;
-const RESEARCH_INTENT_PATTERN = /\b(deep research|research (?:this|the|into|about)|investigate|literature review|source-backed|evidence-based|compare (?:the )?(?:sources|evidence)|fact[- ]?check|with citations?|cite (?:your )?sources?)\b/i;
-const LOCAL_RUNTIME_INTENT_PATTERN = /\b(token[- ]?gen|vllm|comfyui|active model|runtime gpus?|this (?:chat|server|model|system))\b/i;
 const SUPPORTED_TEXT_EXTENSIONS = new Set([
   "txt", "md", "markdown", "csv", "json", "jsonl", "html", "htm", "xml", "yaml", "yml", "log",
   "js", "ts", "tsx", "jsx", "py", "ps1", "sh", "sql", "css", "rtf",
@@ -490,54 +484,42 @@ function getMode() {
   return els.mode?.value || "chat";
 }
 
-function isImageModeForPrompt(prompt) {
+function automaticMediaOptions() {
+  const image = {};
+  if (els.imageSize.dataset.selected || els.imageOrientation.dataset.selected) {
+    const {width, height} = imageDimensions();
+    Object.assign(image, {width, height});
+  }
+  if (els.imageQuality.dataset.selected) image.quality = els.imageQuality.value;
+  if (els.imageSamples.dataset.selected) image.n = Number(els.imageSamples.value);
+  const options = {};
+  if (Object.keys(image).length) {
+    options.generate_image = image;
+    options.edit_image = image;
+  }
+  if (els.imageUpscaleScale.dataset.selected) options.upscale_image = {scale: Number(els.imageUpscaleScale.value)};
+  return Object.keys(options).length ? options : undefined;
+}
+
+function routeRequest() {
   const mode = getMode();
-  if (mode === "image") return true;
-  if (mode === "chat" || mode === "research" || mode === "agent") return false;
-  if (attachedVisionImages.length && IMAGE_EDIT_INTENT_PATTERN.test(prompt)) return true;
-  return IMAGE_INTENT_PATTERN.test(prompt) || DIRECT_IMAGE_COMMAND_PATTERN.test(prompt);
-}
-
-function promptNeedsResearch(prompt) {
-  return RESEARCH_INTENT_PATTERN.test(prompt);
-}
-
-function promptNeedsFreshWeb(prompt) {
-  if (EXPLICIT_WEB_INTENT_PATTERN.test(prompt)) return true;
-  if (!CURRENT_WEB_INTENT_PATTERN.test(prompt)) return false;
-  return !LOCAL_RUNTIME_INTENT_PATTERN.test(prompt);
-}
-
-function inferWebTimeRange(prompt) {
-  if (/\b(today|tonight|right now|live|weather|forecast|score|standings)\b/i.test(prompt)) return "day";
-  if (/\b(latest|recent|news|this week)\b/i.test(prompt)) return "week";
-  if (/\b(this month|current release|current version)\b/i.test(prompt)) return "month";
-  return "year";
-}
-
-function routeRequest(prompt) {
-  const mode = getMode();
-  const agent = mode === "agent";
-  const image = isImageModeForPrompt(prompt);
-  const research = !agent && !image && (mode === "research" || (mode === "auto" && promptNeedsResearch(prompt)));
-  const automaticWeb = !agent && !image && mode === "auto" && promptNeedsFreshWeb(prompt);
-  const web = !agent && !image && (research || automaticWeb || Boolean(els.webSearch.checked));
-  const webOptions = normalizeWebRouteOptions({
-    research,
-    maxResults: els.webResults.value,
-    contextTokenBudget: els.webBudget.value,
-  });
+  const image = mode === "image";
+  const research = mode === "research";
   return {
     kind: image ? "image" : "chat",
     mode,
-    agent,
-    web,
+    agent: mode === "agent",
+    toolOptions: mode === "auto" ? automaticMediaOptions() : undefined,
+    web: research || (mode !== "agent" && els.webSearch.value === "on"),
+    webDisabled: els.webSearch.value === "off",
     research,
     project: !image && Boolean(loadedActiveProject(projectState)),
     vision: !image && attachedVisionImages.length > 0,
-    enableThinking: agent || research || Boolean(els.reasoning.checked),
-    ...webOptions,
-    timeRange: inferWebTimeRange(prompt),
+    enableThinking: els.reasoning.value === "auto" ? undefined : els.reasoning.value === "on",
+    ...normalizeWebRouteOptions({
+      maxResults: els.webResults.value,
+      contextTokenBudget: els.webBudget.value,
+    }),
   };
 }
 
@@ -546,7 +528,6 @@ function canSendCurrentMode() {
   if (mode === "image") return imageGenerationSupported;
   if (mode === "research") return chatReady && webSearchSupported && researchSupported;
   if (mode === "agent") return chatReady && agentModeContract.available;
-  if (mode === "auto") return chatReady || imageGenerationSupported;
   return chatReady;
 }
 
@@ -556,6 +537,7 @@ function isImageGenerationRunning() {
 
 function syncModeUI() {
   const mode = getMode();
+  els.webApiKey.disabled = mode === "auto";
   els.modeButtons.forEach((button) => {
     if (button.dataset.chatMode === "agent") button.disabled = !agentModeContract.available;
     button.setAttribute("aria-pressed", String(button.dataset.chatMode === mode));
@@ -563,7 +545,7 @@ function syncModeUI() {
   document.body.classList.toggle("chat-image-active", mode === "image" || Boolean(activeImageSource));
   if (els.modeHint) {
     els.modeHint.textContent = mode === "auto"
-      ? "Auto routes current questions, local vision, chat, and images"
+      ? "Token Gen chooses how to answer and which tools to use"
       : mode === "image"
         ? "Create, edit, restyle, or enhance an image"
         : mode === "agent"
@@ -576,9 +558,9 @@ function syncModeUI() {
 
 function syncWebUI() {
   if (!els.webQuickToggle) return;
-  const enabled = Boolean(els.webSearch.checked);
+  const enabled = els.webSearch.value === "on";
   els.webQuickToggle.setAttribute("aria-pressed", String(enabled));
-  els.webQuickToggle.disabled = els.webSearch.disabled || getMode() === "agent";
+  els.webQuickToggle.disabled = (!webSearchSupported && !enabled) || getMode() === "agent";
   els.webQuickToggle.title = enabled ? "Always use web is on" : "Always use web for this chat";
 }
 
@@ -648,6 +630,7 @@ function updateSendState() {
 
 function absoluteImageUrl(url) {
   if (!url) return "";
+  if (url.startsWith("/api/private/")) return url;
   return url.startsWith("http") ? url : `${API_BASE}${url}`;
 }
 
@@ -1359,6 +1342,8 @@ function setStatus(text, state = "neutral") {
   els.status.textContent = text;
   els.status.dataset.state = state;
   if (els.runtimeDot) els.runtimeDot.dataset.state = state;
+  const progress = els.thread.querySelector("[data-response-progress]");
+  if (state === "busy" && progress && progress.textContent !== text) progress.textContent = text;
 }
 
 function formatNumber(value) {
@@ -2427,6 +2412,7 @@ function restoredHistoryMessage(message) {
     reasoningContent: restoredAssistantReasoning(message),
     webContext: message.web_context,
     projectContext: message.project_context,
+    savedArtifacts: message.artifacts || [],
     imageOutputs: images.map((image) => ({ ...image, url: absoluteImageUrl(image.url) })),
     imagePrompt: images[0]?.prompt || "",
     visionImages: (Array.isArray(message.vision_images) ? message.vision_images : []).map((image) => ({
@@ -3077,7 +3063,51 @@ function renderVisionMessage(message) {
   `;
 }
 
-function renderAgentActivity(activity) {
+function renderResultFiles(files) {
+  return files.map(({href, label, kind}) => {
+    const url = escapeHtml(href);
+    const name = escapeHtml(label || "file");
+    const preview = kind === "image" ? `<img loading="lazy" src="${url}" alt="Generated image">` : "";
+    const reuse = kind === "image" ? `<button type="button" class="chat-text-button" data-image-analyze="${url}">Use in next message</button>` : "";
+    return `<a href="${url}" target="_blank" rel="noreferrer">${preview}Open ${name}</a>${reuse}`;
+  }).join("");
+}
+
+function renderMediaJob(artifact, result, messageId) {
+  const title = escapeHtml(artifact.tool.replaceAll("_", " "));
+  let body = result?.files.length ? renderResultFiles(result.files) : `<span>${escapeHtml(result?.status || "Checking job…")}</span>`;
+  if (result?.retry) {
+    body += `<button type="button" class="chat-text-button" data-media-retry="${escapeHtml(artifact.pollUrl)}" data-message-id="${escapeHtml(messageId)}">Check again</button>`;
+  }
+  return `<strong>${title}</strong>${body}`;
+}
+
+async function refreshMediaResult(messageId, artifact) {
+  const url = privateResultUrl(artifact.pollUrl);
+  if (!url) return;
+  const current = () => messages.find(item => item.id === messageId);
+  while (current()) {
+    let result;
+    try {
+      const res = await fetch(url, { credentials: "include", cache: "no-store" });
+      const json = await res.json();
+      if (!res.ok || json.ok === false) throw new Error(apiErrorMessage(json.error, `HTTP ${res.status}`));
+      result = mediaResult(json);
+    } catch (error) {
+      result = { status: `Could not check result: ${error.message}`, files: [], retry: true };
+    }
+    const message = current();
+    if (!message) return;
+    message.mediaResults ||= new Map();
+    message.mediaResults.set(artifact.pollUrl, result);
+    const row = els.thread.querySelector(`[data-media-job="${CSS.escape(artifact.pollUrl)}"][data-message-id="${CSS.escape(messageId)}"]`);
+    if (row) row.innerHTML = renderMediaJob(artifact, result, messageId);
+    if (result.done || result.retry) return;
+    await new Promise(resolve => setTimeout(resolve, 4000));
+  }
+}
+
+function renderAgentActivity(activity, results, messageId) {
   const steps = Array.isArray(activity?.steps) ? activity.steps : [];
   const tools = Array.isArray(activity?.tools) ? activity.tools : [];
   const artifacts = Array.isArray(activity?.artifacts) ? activity.artifacts : [];
@@ -3103,14 +3133,13 @@ function renderAgentActivity(activity) {
               </div>
             `).join("")}
           </div>
-        ` : `<p class="chat-web-query">Qwen is selecting the next action.</p>`}
+        ` : ""}
         ${artifacts.length ? `
           <div class="chat-agent-artifacts">
-            ${artifacts.map((artifact) => `
-              <a href="${escapeHtml(absoluteImageUrl(artifact.pollUrl))}" target="_blank" rel="noreferrer">
-                <strong>${escapeHtml(artifact.tool.replaceAll("_", " "))}</strong>
-                <span>Open generated job ${escapeHtml(artifact.id)}</span>
-              </a>
+            ${artifacts.map(artifact => `
+              <div class="chat-agent-artifact" data-media-job="${escapeHtml(artifact.pollUrl)}" data-message-id="${escapeHtml(messageId)}">
+                ${renderMediaJob(artifact, results?.get(artifact.pollUrl), messageId)}
+              </div>
             `).join("")}
           </div>
         ` : ""}
@@ -3137,6 +3166,8 @@ function renderMessages(pending = false) {
     return;
   }
 
+  const progressText = els.status.dataset.state === "busy" ? els.status.textContent : "Preparing your response…";
+  const progress = `<span class="chat-response-progress" data-response-progress>${escapeHtml(progressText)}</span>`;
   els.thread.innerHTML = visibleMessages.map((message) => {
     const originalIndex = messages.indexOf(message);
     const content = message.role === "assistant"
@@ -3148,11 +3179,12 @@ function renderMessages(pending = false) {
         <div class="chat-bubble">
           <div class="chat-role">${message.role === "user" ? "You" : "Token Gen"}</div>
           ${renderVisionMessage(message)}
-          ${renderAgentActivity(message.agentActivity)}
+          ${renderAgentActivity(message.agentActivity, message.mediaResults, message.id)}
+          ${renderResultFiles((message.savedArtifacts || []).map(item => ({href: privateResultUrl(item.content_url), label: item.format, kind: item.kind})).filter(item => item.href))}
           ${renderProjectContext(message.projectContext)}
           ${renderWebContext(message.webContext)}
           ${renderImageOutputs(message)}
-          <div class="chat-content">${content}</div>
+          <div class="chat-content">${message.awaitingReply && !message.content ? progress : content}</div>
           ${message.role === "assistant" && message.content ? `
             <div class="chat-message-actions">
               <button class="chat-message-copy" type="button" data-message-copy="${originalIndex}" title="Copy response" aria-label="Copy response">
@@ -3168,7 +3200,7 @@ function renderMessages(pending = false) {
       <div class="chat-avatar">TG</div>
       <div class="chat-bubble">
         <div class="chat-role">Token Gen</div>
-        <div class="chat-content"><span class="chat-typing">Thinking</span></div>
+        <div class="chat-content">${progress}</div>
       </div>
     </article>
   ` : "");
@@ -3277,8 +3309,8 @@ function renderWebContext(context) {
   `;
 }
 
-function appendAssistantMessage(content = "") {
-  messages.push(createMessage("assistant", content));
+function appendAssistantMessage(content = "", extra = {}) {
+  messages.push(createMessage("assistant", content, extra));
   renderMessages(false);
   return messages.length - 1;
 }
@@ -3370,6 +3402,10 @@ async function chatPayloadMessage(message, includeReasoning) {
     dataUrl: await visionImageDataUrl(image),
   })));
   const content = [{ type: "text", text: message.content }, ...visionContentParts(resolvedImages)];
+  const editTarget = resolvedImages.findIndex(image => image.editTarget);
+  if (resolvedImages.length > 1 && editTarget >= 0) {
+    content.push({type: "text", text: `Selected edit target: Image ${editTarget + 1}.`});
+  }
   return { role: message.role, content };
 }
 
@@ -3403,7 +3439,7 @@ async function retrieveActiveProjectContext(query, projectScope) {
   };
 }
 
-async function buildPayload(userId, projectContext = null, route = routeRequest(""), projectScope = null) {
+async function buildPayload(userId, projectContext = null, route = routeRequest(), projectScope = null) {
   const system = els.system.value.trim();
   const documentContext = contextPayloadParts(uploadedDocuments);
   const systemParts = [
@@ -3411,12 +3447,13 @@ async function buildPayload(userId, projectContext = null, route = routeRequest(
     ...(projectContext?.trustedSystem ? [projectContext.trustedSystem] : []),
   ];
   const contextWindow = getModelContextWindow();
-  const history = await Promise.all(chatHistoryForPayload().map((message) => chatPayloadMessage(message, route.enableThinking)));
+  const history = await Promise.all(chatHistoryForPayload().map((message) => chatPayloadMessage(message, route.enableThinking !== false)));
   const projectMedia = Array.isArray(projectContext?.projectMedia) ? [...projectContext.projectMedia] : [];
   if (projectContext) projectContext.projectMedia = [];
 
   const payload = {
-    model: els.model.value,
+    model: els.model.value || undefined,
+    ...(route.mode === "auto" ? { routing: { mode: "auto", tool_options: route.toolOptions } } : {}),
     messages: [
       ...(systemParts.length ? [{ role: "system", content: systemParts.join("\n\n") }] : []),
       ...documentContext.evidenceMessages,
@@ -3426,20 +3463,18 @@ async function buildPayload(userId, projectContext = null, route = routeRequest(
     temperature: Number(els.temperature.value || 1.0),
     enable_thinking: route.enableThinking,
     web_search: {
-      enabled: route.web,
-      research: route.research,
-      tavily_api_key: els.webApiKey.value.trim() || undefined,
+      enabled: route.web || (route.mode === "auto" && !route.webDisabled ? undefined : false),
+      research: route.research || undefined,
+      tavily_api_key: route.mode === "auto" ? undefined : els.webApiKey.value.trim() || undefined,
       fetch_mode: els.webFetchMode.value,
       max_results: route.maxResults,
       context_token_budget: route.contextTokenBudget,
-      time_range: route.timeRange,
     },
     metadata: {
       source: "token_gen_chat",
       user_id: userId,
       project_id: projectScope?.project?.id || undefined,
       requested_mode: route.mode,
-      resolved_route: route.research ? "research" : route.web ? "web" : route.vision ? "vision" : "chat",
       context_window: contextWindow,
       history_truncated: false,
     },
@@ -3524,7 +3559,7 @@ async function loadModels() {
   availableModels = models;
   visionCapabilities = json.capabilities?.vision || models[0]?.capabilities?.vision || {};
   reasoningCapabilities = json.capabilities?.reasoning || models[0]?.capabilities?.reasoning || {};
-  els.model.innerHTML = models.map((model) => `<option value="${escapeHtml(model.id)}">${escapeHtml(modelLabel(model.id))}</option>`).join("");
+  els.model.innerHTML = '<option value="">Automatic</option>' + models.map((model) => `<option value="${escapeHtml(model.id)}">${escapeHtml(modelLabel(model.id))}</option>`).join("");
   if (els.activeModel) els.activeModel.textContent = modelLabel(models[0].id);
   syncMaxOutputControl(models[0]);
   els.input.disabled = false;
@@ -3584,8 +3619,7 @@ async function loadWebSearchCapability() {
     if (webSearchSupported) {
       els.webStatus.textContent = webSearchStatus(health);
       els.webStatus.dataset.state = health.degraded ? "warn" : "good";
-      els.webSearch.disabled = false;
-      els.webSearch.checked = Boolean(health.default_enabled);
+      els.webSearch.querySelector('option[value="on"]').disabled = false;
       syncWebUI();
       syncModeUI();
       updateSendState();
@@ -3594,8 +3628,7 @@ async function loadWebSearchCapability() {
     if (res.ok && health.tavily_configured === false && health.searxng_available === false) {
       els.webStatus.textContent = "Web search is currently unavailable.";
       els.webStatus.dataset.state = "bad";
-      els.webSearch.checked = false;
-      els.webSearch.disabled = true;
+      els.webSearch.querySelector('option[value="on"]').disabled = true;
       researchSupported = false;
       syncWebUI();
       updateSendState();
@@ -3606,8 +3639,7 @@ async function loadWebSearchCapability() {
     webSearchSupported = false;
     researchSupported = false;
     webFetchModes = { direct: true, tor: false, proxy: false };
-    els.webSearch.checked = false;
-    els.webSearch.disabled = true;
+    els.webSearch.querySelector('option[value="on"]').disabled = true;
     els.webStatus.textContent = "Web search is currently unavailable.";
     els.webStatus.dataset.state = "bad";
     syncWebUI();
@@ -3616,7 +3648,7 @@ async function loadWebSearchCapability() {
   }
 }
 
-async function sendMessage(content, route = routeRequest(content)) {
+async function sendMessage(content, route = routeRequest()) {
   const sendViewAction = captureHistoryViewAction(historyState);
   const sendViewIsCurrent = () => historyViewActionIsCurrent(historyState, sendViewAction);
   if (!chatReady) {
@@ -3647,6 +3679,7 @@ async function sendMessage(content, route = routeRequest(content)) {
   if (route.project && !projectScope) route = { ...route, project: false };
   const projectScopeIsValid = () => !route.project
     || projectScopeIsCurrent(projectState, historyState.viewGeneration, projectScope);
+  els.send.disabled = true;
   if (attachedVisionImages.length) {
     setStatus("Preparing images locally...", "busy");
     const preparedVision = await awaitCurrentSendStep(
@@ -3659,17 +3692,22 @@ async function sendMessage(content, route = routeRequest(content)) {
   }
   if (!sendViewIsCurrent()) return;
   if (!projectScopeIsValid()) {
-    if (sendViewIsCurrent()) setStatus(PROJECT_SCOPE_RETRY_MESSAGE, "bad");
+    if (sendViewIsCurrent()) {
+      setStatus(PROJECT_SCOPE_RETRY_MESSAGE, "bad");
+      updateSendState();
+    }
     return;
   }
   messages.push(createMessage("user", content, { visionImages }));
   clearAttachedVisionImages({ release: false });
   renderMessages(true);
-  scheduleConversationSave(0);
+  if (route.mode !== "auto") scheduleConversationSave(0);
   els.send.disabled = true;
   els.input.disabled = true;
   setStatus(
-    route.agent
+    route.mode === "auto"
+      ? "Choosing how to answer..."
+      : route.agent
       ? "Agent is planning and choosing tools..."
       : route.research
       ? "Checking sources..."
@@ -3683,14 +3721,17 @@ async function sendMessage(content, route = routeRequest(content)) {
 
   let assistantIndex = null;
   try {
-    telemetryStage = "identity";
-    const userIdentity = await awaitCurrentSendStep(
-      sendViewIsCurrent,
-      () => getChatUserId(),
-      { controller: streamAbortController },
-    );
-    if (!userIdentity.current) return;
-    const chatUserId = userIdentity.value;
+    let chatUserId;
+    if (route.mode !== "auto") {
+      telemetryStage = "identity";
+      const userIdentity = await awaitCurrentSendStep(
+        sendViewIsCurrent,
+        () => getChatUserId(),
+        { controller: streamAbortController },
+      );
+      if (!userIdentity.current) return;
+      chatUserId = userIdentity.value;
+    }
     if (!projectScopeIsValid()) throw new Error(PROJECT_SCOPE_RETRY_MESSAGE);
     telemetryStage = route.project ? "project_context" : "payload";
     const preparedProjectStep = route.project
@@ -3723,6 +3764,23 @@ async function sendMessage(content, route = routeRequest(content)) {
     if (!preparedPayload.current) return;
     const payload = preparedPayload.value;
     if (!projectScopeIsValid()) throw new Error(PROJECT_SCOPE_RETRY_MESSAGE);
+    assistantIndex = appendAssistantMessage("", { awaitingReply: true });
+    if (route.mode === "auto") {
+      const retention = historyState.available ? historyState.currentRetention : "none";
+      payload.artifact_context = { retention };
+      if (retention !== "none") {
+        clearTimeout(historyState.saveTimer);
+        await waitForConversationSave();
+        if (!sendViewIsCurrent()) return;
+        const saved = await saveConversation(sendViewAction);
+        if (!sendViewIsCurrent()) return;
+        if (saved) {
+          payload.artifact_context.conversation_id = historyState.currentId;
+          payload.artifact_context.message_id = messages[assistantIndex].id;
+        }
+      }
+    }
+    if (!projectScopeIsValid()) throw new Error(PROJECT_SCOPE_RETRY_MESSAGE);
     telemetryStage = "request";
     const streamedResponse = await awaitCurrentSendStep(
       sendViewIsCurrent,
@@ -3751,7 +3809,6 @@ async function sendMessage(content, route = routeRequest(content)) {
       throw new Error(apiErrorMessage(errorPayload, "Chat stream request failed"));
     }
 
-    assistantIndex = appendAssistantMessage("");
     if (projectContext?.metadata) attachProjectContext(assistantIndex, projectContext.metadata);
     let assistantText = "";
     let reasoningSeen = false;
@@ -3790,7 +3847,7 @@ async function sendMessage(content, route = routeRequest(content)) {
         } catch {
           continue;
         }
-        const hasAgentActivity = route.agent && (
+        const hasAgentActivity = (route.agent || route.mode === "auto") && (
           chunk.type === "agent_step"
           || chunk.type === "tool_result"
           || Array.isArray(chunk.agent_trace)
@@ -3813,7 +3870,15 @@ async function sendMessage(content, route = routeRequest(content)) {
         }
         if (chunk.error) throw new Error(apiErrorMessage(chunk.error));
         if (chunk.type === "progress") {
-          setStatus(chunk.message || "Token Gen is working...", "busy");
+          const workflowStatus = {
+            web_lookup: "Looking up sources...",
+            research: "Researching your question...",
+            agent: "Preparing tools...",
+            media: "Preparing your media...",
+            compound_media: "Preparing your media workflow...",
+            chat: "Preparing your answer...",
+          };
+          setStatus(chunk.message || workflowStatus[chunk.routing?.workflow] || "Token Gen is working...", "busy");
           continue;
         }
         if (chunk.type === "response_replacement") {
@@ -3827,12 +3892,7 @@ async function sendMessage(content, route = routeRequest(content)) {
         const webContext = chunk.web_context || chunk.webContext || (chunk.type === "web_context" ? chunk.data : null);
         if (webContext) {
           attachWebContext(assistantIndex, webContext);
-          setStatus(
-            webContext.research?.enabled
-              ? "Writing the answer..."
-              : "Writing the answer...",
-            "busy",
-          );
+          setStatus("Writing the answer...", "busy");
           continue;
         }
         const delta = chunk.choices?.[0]?.delta || {};
@@ -3845,12 +3905,12 @@ async function sendMessage(content, route = routeRequest(content)) {
         const token = typeof delta.content === "string" ? delta.content : "";
         if (token) {
           assistantText += token;
-          if (assistantText.trim().length >= 24) updateAssistantMessage(assistantIndex, assistantText);
+          if (assistantText.trim()) updateAssistantMessage(assistantIndex, assistantText);
         }
       }
     }
 
-    if (!assistantText.trim()) {
+    if (!assistantText.trim() && !agentActivity.artifacts.length) {
       throw new Error(reasoningSeen
         ? "The model reasoned but did not return a usable final answer."
         : "The model returned an empty response.");
@@ -3858,22 +3918,30 @@ async function sendMessage(content, route = routeRequest(content)) {
     if (!sendViewIsCurrent()) return;
     telemetryStage = "finalize";
     updateAssistantMessage(assistantIndex, assistantText, {
+      awaitingReply: false,
       reasoningContent: assistantReasoningContent,
-      ...(route.agent ? { agentActivity } : {}),
+      ...(messages[assistantIndex].agentActivity ? { agentActivity } : {}),
     });
     setStatus(`Response complete at ${new Date().toLocaleTimeString("en-AU")}`, "good");
+    for (const artifact of agentActivity.artifacts) {
+      void refreshMediaResult(messages[assistantIndex].id, artifact);
+    }
   } catch (error) {
     if (sendViewIsCurrent()) {
+      const partial = messages[assistantIndex];
+      const accepted = partial?.agentActivity?.artifacts || [];
       const failure = createMessage("assistant", `Request failed: ${error.message}`, {
+        ...(partial ? {id: partial.id, createdAt: partial.createdAt} : {}),
         excludeFromContext: true,
-        excludeFromHistory: true,
+        excludeFromHistory: !accepted.length,
         isError: true,
-        ...(route.agent && assistantIndex !== null
+        ...(assistantIndex !== null && messages[assistantIndex]?.agentActivity
           ? { agentActivity: messages[assistantIndex]?.agentActivity }
           : {}),
       });
       if (assistantIndex !== null) messages[assistantIndex] = failure;
       else messages.push(failure);
+      for (const artifact of accepted) void refreshMediaResult(failure.id, artifact);
       setStatus(`Chat request failed: ${error.message}`, "bad");
       void reportChatClientError(buildChatClientErrorEvent({
         error,
@@ -4456,7 +4524,20 @@ els.form.addEventListener("submit", (event) => {
   }
   const content = els.input.value.trim();
   if (!content || els.send.disabled) return;
-  const route = routeRequest(content);
+  if (getMode() === "auto" && activeImageSource && !attachedVisionImages.length) {
+    const source = activeImageSource;
+    attachedVisionImages = [{
+      id: createChatRequestId(),
+      kind: "generated",
+      name: source.name || "Selected image",
+      mimeType: source.mimeType || "image/png",
+      dataUrl: source.image_base64,
+      url: source.url,
+      previewUrl: source.image_base64 || source.url || source.previewUrl,
+      editTarget: true,
+    }];
+  }
+  const route = routeRequest();
   if (route.kind !== "image" && chatIncludesVisionImages() && !visionSupported) {
     setStatus(chatReady
       ? "The active local model is not running with image understanding"
@@ -4482,7 +4563,7 @@ els.form.addEventListener("submit", (event) => {
         url: source.url,
       });
       if (els.imageSourceMode.value === "new") {
-        els.imageSourceMode.value = IMAGE_EDIT_INTENT_PATTERN.test(content) ? "edit" : "style";
+        els.imageSourceMode.value = "edit";
       }
       clearAttachedVisionImages({ preserveId: source.id });
     }
@@ -4527,6 +4608,10 @@ els.mode.addEventListener("change", () => {
     setStatus(`Connected to ${modelLabel(getSelectedModel().id)}`, "good");
   }
 });
+
+for (const field of [els.imageSize, els.imageOrientation, els.imageQuality, els.imageSamples, els.imageUpscaleScale]) {
+  field.addEventListener("change", () => { field.dataset.selected = "true"; });
+}
 
 els.imageSourceMode.addEventListener("change", () => {
   if (els.imageSourceMode.value !== "new" && !activeImageSource) {
@@ -4692,10 +4777,10 @@ els.projectDocumentList.addEventListener("click", (event) => {
 });
 
 els.webQuickToggle.addEventListener("click", () => {
-  if (els.webSearch.disabled) return;
-  els.webSearch.checked = !els.webSearch.checked;
+  if (els.webQuickToggle.disabled) return;
+  els.webSearch.value = els.webSearch.value === "on" ? "off" : "on";
   syncWebUI();
-  setStatus(els.webSearch.checked ? "Web will be used for every chat turn" : "Auto will use web only when the question needs it", "good");
+  setStatus(els.webSearch.value === "on" ? "Web search is on" : "Web search is off", "good");
   els.input.focus();
 });
 
@@ -4985,12 +5070,23 @@ els.thread.addEventListener("click", (event) => {
       els.mode.value = suggestion.dataset.suggestionMode;
       els.mode.dispatchEvent(new Event("change"));
     }
-    if (suggestion.dataset.suggestionWeb === "true" && !els.webSearch.disabled) {
-      els.webSearch.checked = true;
+    if (suggestion.dataset.suggestionWeb === "true" && webSearchSupported) {
+      els.webSearch.value = "on";
       syncWebUI();
     }
     autosizeInput();
     els.input.focus();
+    return;
+  }
+
+  const retry = event.target.closest("[data-media-retry]");
+  if (retry) {
+    const message = messages.find(item => item.id === retry.dataset.messageId);
+    const artifact = message?.agentActivity?.artifacts.find(item => item.pollUrl === retry.dataset.mediaRetry);
+    if (artifact) {
+      retry.disabled = true;
+      void refreshMediaResult(message.id, artifact);
+    }
     return;
   }
 

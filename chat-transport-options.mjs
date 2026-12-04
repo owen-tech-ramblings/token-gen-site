@@ -8,13 +8,14 @@ export async function requestChatStream(payload, userId, loopback, fetchImpl = f
   } finally {
     delete payload.project_media;
   }
-  const request = hasProjectMedia
+  const privateStream = hasProjectMedia || payload.routing?.mode === "auto";
+  const request = privateStream
     ? ["/api/private/projects/chat/stream", {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        ...(requestId ? { "x-token-gen-request-id": requestId } : {}),
-      },
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          ...(requestId ? { "x-token-gen-request-id": requestId, "idempotency-key": requestId } : {}),
+        },
         credentials: "include",
         body,
         ...(signal ? { signal } : {}),
