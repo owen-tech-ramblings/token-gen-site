@@ -76,10 +76,14 @@ test("Auto and project streams share signed transport and generated files use th
     });
     assert.equal(privateResultUrl("https://example.com/api/image/view"), "");
     assert.equal(privateResultUrl(`/api/video/generations/${videoId}/cancel`), "");
+    const exporting = mediaResult({job: {status: "IN_PROGRESS", artifacts: {glb: {content_url: routes[4]}}}});
+    assert.equal(exporting.done, false);
+    assert.deepEqual(exporting.files.map(item => item.label), ["glb"]);
     const result = mediaResult({job: {status: "COMPLETED", artifacts: {
       glb: {content_url: routes[4]}, stl: {content_url: routes[4].replace("glb", "stl")},
     }}});
     assert.deepEqual(result.files.map(item => item.label), ["glb", "stl"]);
+    assert.equal(result.done, true);
   } finally {
     globalThis.fetch = originalFetch;
   }

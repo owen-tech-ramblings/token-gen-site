@@ -34,6 +34,8 @@ export function mediaResult(jobResponse) {
   const status = String(job.status || job.state || "pending");
   const files = assets.filter(item => item.href);
   const terminal = ["completed", "failed", "error", "cancelled", "timed_out", "expired", "deleted", "submission_unknown"];
-  const done = files.length > 0 || terminal.includes(status.toLowerCase());
+  // Image history returns completed outputs directly; job snapshots can contain partial files.
+  const done = terminal.includes(status.toLowerCase()) || (!jobResponse.job && Boolean(jobResponse.outputs?.length))
+    || (!job.status && !job.state && files.length > 0);
   return {status, files, done};
 }

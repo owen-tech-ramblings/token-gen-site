@@ -1,3 +1,7 @@
+## Chat media result polling — 2026-12-05
+
+Chat displays partial 3D files and continues polling until the job finishes. The signed stream and media-results test covers both an in-progress GLB and the completed GLB/STL pair.
+
 ## Browser caller contract 3.0 — 2026-12-04
 
 The monitor, chat, 3D, images, projects, history, jobs and telemetry declare the
