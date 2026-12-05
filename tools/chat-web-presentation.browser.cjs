@@ -17,15 +17,20 @@ const server = http.createServer((req, res) => {
       const errors = []; page.on('pageerror', error => errors.push(error.message));
       const requests = [];
       const sourceImage = await page.evaluate(() => { const canvas = document.createElement('canvas'); canvas.width = canvas.height = 1; return canvas.toDataURL(); });
+      const modelBytes = Buffer.from('glTF fixture');
+      const modelHash = require('node:crypto').createHash('sha256').update(modelBytes).digest('hex');
+      const modelPath = '/api/artifacts/10000000-0000-0000-0000-000000000001/content';
+      let corruptDownload = false;
       const saved = {id:'saved-warriors',title:'Saved Warriors schedule',retention:'30_days',version:1,messages:[
         {role:'user',content:'What are the Warriors first five games?'},
-        {role:'assistant',content:'The saved schedule uses US ET.',images:[{filename:'schedule.png',url:'/api/image/view?filename=schedule.png'}],web_context:{query:'Warriors opening five schedule',sources:[
+        {role:'assistant',content:'The saved schedule uses US ET.',artifacts:[{format:'glb',kind:'3d',size_bytes:modelBytes.length,sha256:modelHash,content_url:modelPath}],images:[{filename:'schedule.png',url:'/api/image/view?filename=schedule.png'}],web_context:{query:'Warriors opening five schedule',sources:[
           {index:1,title:'Official saved schedule',url:'https://www.nba.com/warriors/schedule'},
         ]}},
       ]};
       await page.route('**/api/**', async route => {
         const pathname = new URL(route.request().url()).pathname;
         let data = {ok:true};
+        if (pathname.endsWith(modelPath.slice(4))) return route.fulfill({contentType:'model/gltf-binary',body:corruptDownload ? Buffer.alloc(modelBytes.length) : modelBytes});
         if (pathname.endsWith('/image/view')) return route.fulfill({status:200,contentType:'image/png',body:Buffer.from(sourceImage.split(',')[1],'base64')});
         if (pathname.endsWith('/chat/models')) data = {ok:true,data:{data:[{id:'fixture-model',name:'Fixture model'}]},default_model:'fixture-model',capabilities:{vision:{available:true}}};
         else if (pathname.endsWith('/agent.json')) data = {agent_integration:{chat:{optional_request_field:'agent',enabled_value:{enabled:true}},streaming:{safe_event_names:['agent_step','tool_result']},guarantees:{hidden_reasoning_in_trace:false,shell_access:false}}};
@@ -134,6 +139,13 @@ const server = http.createServer((req, res) => {
       if (await page.locator('#chatRailOpen').isVisible()) await page.locator('#chatRailOpen').click();
       await page.locator('[data-history-open="saved-warriors"]').click();
       await page.getByText('The saved schedule uses US ET.', {exact:true}).waitFor();
+      const modelButton = page.getByRole('button', {name:'Download GLB'});
+      const downloaded = page.waitForEvent('download');
+      await modelButton.click();
+      assert.equal((await downloaded).suggestedFilename(), 'token-gen-model.glb');
+      corruptDownload = true;
+      await modelButton.click();
+      await page.getByText('The download did not match the saved model. Please download it again.').waitFor();
       await page.locator('[data-image-iterate]').click();
       await page.locator('[data-chat-mode="auto"]').click();
       await page.locator('#chatWebQuickToggle').click();

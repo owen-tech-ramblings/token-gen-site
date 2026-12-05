@@ -1,5 +1,6 @@
 import { apiFetch, nativeMediaUrl } from "./api-caller-contract.mjs";
-import { mediaResult, privateResultUrl } from "./chat-media-results.mjs?v=caller-3.0";
+import { downloadVerifiedArtifact } from "./chat-three-d.mjs?v=caller-3.0";
+import { mediaResult, privateResultUrl, resultFile } from "./chat-media-results.mjs?v=caller-3.0";
 import { sourceReadingLabel, publicWebNotices, webSearchStatus } from "./chat-web-presentation.mjs?v=20261012-1";
 import { normalizeWebRouteOptions } from "./chat-web-options.mjs";
 import { requestChatStream } from "./chat-transport-options.mjs?v=caller-3.0";
@@ -3065,9 +3066,12 @@ function renderVisionMessage(message) {
 }
 
 function renderResultFiles(files) {
-  return files.map(({href, label, kind}) => {
+  return files.map(({href, label, kind, bytes, sha256}) => {
     const url = escapeHtml(href);
     const name = escapeHtml(label || "file");
+    if (label === "glb" || label === "stl") {
+      return `<button type="button" class="chat-text-button" data-model-download="${url}" data-format="${name}" data-bytes="${escapeHtml(String(bytes ?? ""))}" data-sha256="${escapeHtml(sha256 || "")}">Download ${name.toUpperCase()}</button><span role="status" data-model-download-status></span>`;
+    }
     const preview = kind === "image" ? `<img loading="lazy" src="${url}" alt="Generated image">` : "";
     const reuse = kind === "image" ? `<button type="button" class="chat-text-button" data-image-analyze="${url}">Use in next message</button>` : "";
     return `<a href="${url}" target="_blank" rel="noreferrer">${preview}Open ${name}</a>${reuse}`;
@@ -3181,7 +3185,7 @@ function renderMessages(pending = false) {
           <div class="chat-role">${message.role === "user" ? "You" : "Token Gen"}</div>
           ${renderVisionMessage(message)}
           ${renderAgentActivity(message.agentActivity, message.mediaResults, message.id)}
-          ${renderResultFiles((message.savedArtifacts || []).map(item => ({href: privateResultUrl(item.content_url), label: item.format, kind: item.kind})).filter(item => item.href))}
+          ${renderResultFiles((message.savedArtifacts || []).map(item => resultFile(item)).filter(item => item.href))}
           ${renderProjectContext(message.projectContext)}
           ${renderWebContext(message.webContext)}
           ${renderImageOutputs(message)}
@@ -5083,6 +5087,19 @@ els.thread.addEventListener("click", (event) => {
     }
     autosizeInput();
     els.input.focus();
+    return;
+  }
+
+  const modelDownload = event.target.closest("[data-model-download]");
+  if (modelDownload) {
+    const {modelDownload: path, bytes, sha256, format} = modelDownload.dataset;
+    const status = modelDownload.nextElementSibling;
+    modelDownload.disabled = true;
+    status.textContent = "Verifying download…";
+    downloadVerifiedArtifact(path, {bytes: Number(bytes), sha256}, `token-gen-model.${format}`)
+      .then(() => { status.textContent = `Downloaded and verified ${format.toUpperCase()}.`; })
+      .catch(error => { status.textContent = error.message; })
+      .finally(() => { modelDownload.disabled = false; });
     return;
   }
 

@@ -2,6 +2,8 @@
 
 Chat displays partial 3D files and continues polling until the job finishes. The signed stream and media-results test covers both an in-progress GLB and the completed GLB/STL pair.
 
+Chat verifies GLB/STL download length and SHA-256 through the same helper as the 3D panel. The desktop and phone fixture checks a saved GLB download and rejects incorrect bytes. The deployed Worker is `55b9aee7-2b78-4f66-a71a-8e55ff51a94c`, deployment `22f1da65-44fd-48cf-a0bc-397bdacaf342`, bundle SHA-256 `1a7472a91ed44b8c413a7c1d52f8a54665312031b421d7983e88aaed92abbf17`. Its prior version is `1f03bd9f-f43a-447e-aa06-422f691ab9f2`. Both the versioned and existing jobs media reads reached the owner API and returned its expected `401 invalid_authentication` for the Access service identity.
+
 ## Browser caller contract 3.0 — 2026-12-04
 
 The monitor, chat, 3D, images, projects, history, jobs and telemetry declare the

@@ -14,17 +14,19 @@ export function privateResultUrl(value) {
   }
 }
 
+export function resultFile(item, label = item.format || item.kind) {
+  return {href: privateResultUrl(item.content_url), label, kind: item.kind, bytes: item.bytes ?? item.size_bytes, sha256: item.sha256};
+}
+
 export function mediaResult(jobResponse) {
   const job = jobResponse.job || jobResponse;
-  const assets = (job.generated_artifacts || []).map(item => ({
-    href: privateResultUrl(item.content_url), label: item.format || item.kind, kind: item.kind,
-  })).filter(item => item.href);
+  const assets = (job.generated_artifacts || []).map(item => resultFile(item)).filter(item => item.href);
   if (!assets.length) {
     for (const item of jobResponse.outputs || []) {
       assets.push({href: privateResultUrl(item.url), label: "image", kind: "image"});
     }
     for (const [label, item] of Object.entries(job.artifacts || {})) {
-      assets.push({href: privateResultUrl(item.content_url), label});
+      assets.push(resultFile(item, label));
     }
     if (job.audio_url) assets.push({href: privateResultUrl(job.audio_url), label: "audio", kind: "audio"});
     if (!assets.some(item => item.href) && job.content_url) {

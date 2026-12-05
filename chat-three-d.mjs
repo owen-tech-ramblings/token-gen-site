@@ -45,6 +45,16 @@ export async function verifyArtifact(bytes, metadata) {
     throw new Error('The download did not match the saved model. Please download it again.');
 }
 
+export async function downloadVerifiedArtifact(path, metadata, filename, doc = document) {
+  const response = await apiFetch(path, { credentials: 'same-origin', redirect: 'error' });
+  if (!response.ok) throw new Error(`Download failed (${response.status}).`);
+  const bytes = await response.arrayBuffer();
+  await verifyArtifact(bytes, metadata);
+  const url = URL.createObjectURL(new Blob([bytes]));
+  const link = doc.createElement('a'); link.href = url; link.download = filename; link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
 export function requestIdentity(previous, digest, newKey) {
   if (previous && previous.digest !== digest)
     throw new Error('Use New model to start a different request. Retry keeps the original image and settings.');
@@ -126,13 +136,7 @@ export function mountThreeD(doc = document) {
   async function download(job, format, button) {
     button.disabled = true;
     try {
-      const response = await apiFetch(jobPath(job.id, '/content?format=' + format), { credentials: 'same-origin', redirect: 'error' });
-      if (!response.ok) throw new Error(`Download failed (${response.status}).`);
-      const bytes = await response.arrayBuffer();
-      await verifyArtifact(bytes, job.artifacts[format]);
-      const url = URL.createObjectURL(new Blob([bytes]));
-      const link = doc.createElement('a'); link.href = url; link.download = `token-gen-${job.id}.${format}`; link.click();
-      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      await downloadVerifiedArtifact(jobPath(job.id, '/content?format=' + format), job.artifacts[format], `token-gen-${job.id}.${format}`, doc);
       message.textContent = `Downloaded and verified ${format.toUpperCase()}.`;
     } catch (error) { report(error); } finally { button.disabled = false; }
   }
