@@ -30,14 +30,14 @@ jobs:
         with:
           node-version: 24
 
-      - name: Check native FLUX 3 generation and edit requests
-        run: node --test tools/chat-flux3.test.mjs
+      - name: Check signed routing and generated results
+        run: node --test --test-name-pattern='^Auto and project streams' tools/chat-transport-options.test.mjs
 
-      - name: Preserve existing chat request behaviour
-        run: node --test --test-name-pattern='^only Agent mode' tools/chat-agent-options.test.mjs
+      - name: Preserve explicit FLUX 3 image edits
+        run: node --test --test-name-pattern='^FLUX 3 edits preserve' tools/chat-flux3.test.mjs
 
-      - name: Check changed chat modules
-        run: node --check chat.js && node --check tools/chat-flux3.test.mjs
+      - name: Check chat module syntax
+        run: node --check chat.js
 
       - name: Check changed-file whitespace
         run: git diff --check HEAD^ HEAD

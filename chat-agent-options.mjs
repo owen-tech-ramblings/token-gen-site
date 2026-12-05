@@ -1,3 +1,5 @@
+import { privateResultUrl } from "./chat-media-results.mjs";
+
 const EMPTY_ACTIVITY = Object.freeze({
   steps: [],
   tools: [],
@@ -60,7 +62,7 @@ function safeArtifact(value) {
   const tool = safeText(value.tool);
   const id = safeText(value.prompt_id ?? value.job_id ?? value.id);
   const pollUrl = safeText(value.poll_url ?? value.pollUrl);
-  if (!tool || !id || !pollUrl.startsWith("/api/")) return null;
+  if (!tool || !id || !privateResultUrl(pollUrl)) return null;
   return { tool, id, pollUrl };
 }
 

@@ -1,16 +1,19 @@
+import { apiFetch, nativeMediaUrl } from "./api-caller-contract.mjs";
+import { downloadVerifiedArtifact } from "./chat-three-d.mjs?v=caller-3.0";
+import { mediaResult, privateResultUrl, resultFile } from "./chat-media-results.mjs?v=caller-3.0";
 import { sourceReadingLabel, publicWebNotices, webSearchStatus } from "./chat-web-presentation.mjs?v=20261012-1";
 import { normalizeWebRouteOptions } from "./chat-web-options.mjs";
-import { requestChatStream } from "./chat-transport-options.mjs?v=token-chat-error-telemetry-20260822-1";
+import { requestChatStream } from "./chat-transport-options.mjs?v=caller-3.0";
 import {
   mergeAgentActivity,
   resolveAgentContract,
   withAgentRequest,
-} from "./chat-agent-options.mjs?v=token-chat-agent-mode-20260825-1";
+} from "./chat-agent-options.mjs?v=20261204-decider";
 import {
   buildChatClientErrorEvent,
   createChatRequestId,
   reportChatClientError,
-} from "./chat-error-telemetry.mjs?v=token-chat-error-telemetry-20260822-1";
+} from "./chat-error-telemetry.mjs?v=caller-3.0";
 import {
   DEFAULT_PROJECT_VIDEO_CONTRACT,
   formatVideoBytes,
@@ -398,13 +401,6 @@ const IMAGE_ORIENTATION_LABELS = {
   portrait: "Portrait",
   landscape: "Landscape",
 };
-const IMAGE_INTENT_PATTERN = /\b(create|generate|make|draw|render|paint|illustrate|design)\b[^.?!\n]{0,80}\b(image|picture|photo|illustration|art|poster|logo|scene|wallpaper|avatar)\b|\b(image|picture|photo|illustration|art|poster|logo|scene|wallpaper|avatar)\b[^.?!\n]{0,80}\b(create|generate|make|draw|render|paint|illustrate|design)\b/i;
-const DIRECT_IMAGE_COMMAND_PATTERN = /^\s*(draw|paint|illustrate|render)\b/i;
-const IMAGE_EDIT_INTENT_PATTERN = /\b(edit|change|modify|remove|replace|add|restyle|transform|enhance|upscale|improve|retouch|recolour|recolor|iterate|variation|another version|try again|make (?:this|it)|turn (?:this|it))\b/i;
-const CURRENT_WEB_INTENT_PATTERN = /\b(latest|current|currently|today|tonight|right now|live|recent|news|weather|forecast|price|score|standings|results?|release|version|updated?|this week|this month|as of)\b/i;
-const EXPLICIT_WEB_INTENT_PATTERN = /\b(search (?:the )?web|search online|browse|look (?:this )?up|on the internet|online sources?|web sources?|cite (?:your )?sources?|with citations?|fact[- ]?check|research)\b|https?:\/\//i;
-const RESEARCH_INTENT_PATTERN = /\b(deep research|research (?:this|the|into|about)|investigate|literature review|source-backed|evidence-based|compare (?:the )?(?:sources|evidence)|fact[- ]?check|with citations?|cite (?:your )?sources?)\b/i;
-const LOCAL_RUNTIME_INTENT_PATTERN = /\b(token[- ]?gen|vllm|comfyui|active model|runtime gpus?|this (?:chat|server|model|system))\b/i;
 const SUPPORTED_TEXT_EXTENSIONS = new Set([
   "txt", "md", "markdown", "csv", "json", "jsonl", "html", "htm", "xml", "yaml", "yml", "log",
   "js", "ts", "tsx", "jsx", "py", "ps1", "sh", "sql", "css", "rtf",
@@ -490,54 +486,42 @@ function getMode() {
   return els.mode?.value || "chat";
 }
 
-function isImageModeForPrompt(prompt) {
+function automaticMediaOptions() {
+  const image = {};
+  if (els.imageSize.dataset.selected || els.imageOrientation.dataset.selected) {
+    const {width, height} = imageDimensions();
+    Object.assign(image, {width, height});
+  }
+  if (els.imageQuality.dataset.selected) image.quality = els.imageQuality.value;
+  if (els.imageSamples.dataset.selected) image.n = Number(els.imageSamples.value);
+  const options = {};
+  if (Object.keys(image).length) {
+    options.generate_image = image;
+    options.edit_image = image;
+  }
+  if (els.imageUpscaleScale.dataset.selected) options.upscale_image = {scale: Number(els.imageUpscaleScale.value)};
+  return Object.keys(options).length ? options : undefined;
+}
+
+function routeRequest() {
   const mode = getMode();
-  if (mode === "image") return true;
-  if (mode === "chat" || mode === "research" || mode === "agent") return false;
-  if (attachedVisionImages.length && IMAGE_EDIT_INTENT_PATTERN.test(prompt)) return true;
-  return IMAGE_INTENT_PATTERN.test(prompt) || DIRECT_IMAGE_COMMAND_PATTERN.test(prompt);
-}
-
-function promptNeedsResearch(prompt) {
-  return RESEARCH_INTENT_PATTERN.test(prompt);
-}
-
-function promptNeedsFreshWeb(prompt) {
-  if (EXPLICIT_WEB_INTENT_PATTERN.test(prompt)) return true;
-  if (!CURRENT_WEB_INTENT_PATTERN.test(prompt)) return false;
-  return !LOCAL_RUNTIME_INTENT_PATTERN.test(prompt);
-}
-
-function inferWebTimeRange(prompt) {
-  if (/\b(today|tonight|right now|live|weather|forecast|score|standings)\b/i.test(prompt)) return "day";
-  if (/\b(latest|recent|news|this week)\b/i.test(prompt)) return "week";
-  if (/\b(this month|current release|current version)\b/i.test(prompt)) return "month";
-  return "year";
-}
-
-function routeRequest(prompt) {
-  const mode = getMode();
-  const agent = mode === "agent";
-  const image = isImageModeForPrompt(prompt);
-  const research = !agent && !image && (mode === "research" || (mode === "auto" && promptNeedsResearch(prompt)));
-  const automaticWeb = !agent && !image && mode === "auto" && promptNeedsFreshWeb(prompt);
-  const web = !agent && !image && (research || automaticWeb || Boolean(els.webSearch.checked));
-  const webOptions = normalizeWebRouteOptions({
-    research,
-    maxResults: els.webResults.value,
-    contextTokenBudget: els.webBudget.value,
-  });
+  const image = mode === "image";
+  const research = mode === "research";
   return {
     kind: image ? "image" : "chat",
     mode,
-    agent,
-    web,
+    agent: mode === "agent",
+    toolOptions: mode === "auto" ? automaticMediaOptions() : undefined,
+    web: research || els.webSearch.value === "on",
+    webDisabled: els.webSearch.value === "off",
     research,
     project: !image && Boolean(loadedActiveProject(projectState)),
     vision: !image && attachedVisionImages.length > 0,
-    enableThinking: agent || research || Boolean(els.reasoning.checked),
-    ...webOptions,
-    timeRange: inferWebTimeRange(prompt),
+    enableThinking: els.reasoning.value === "auto" ? undefined : els.reasoning.value === "on",
+    ...normalizeWebRouteOptions({
+      maxResults: els.webResults.value,
+      contextTokenBudget: els.webBudget.value,
+    }),
   };
 }
 
@@ -546,7 +530,6 @@ function canSendCurrentMode() {
   if (mode === "image") return imageGenerationSupported;
   if (mode === "research") return chatReady && webSearchSupported && researchSupported;
   if (mode === "agent") return chatReady && agentModeContract.available;
-  if (mode === "auto") return chatReady || imageGenerationSupported;
   return chatReady;
 }
 
@@ -556,6 +539,7 @@ function isImageGenerationRunning() {
 
 function syncModeUI() {
   const mode = getMode();
+  els.webApiKey.disabled = mode === "auto";
   els.modeButtons.forEach((button) => {
     if (button.dataset.chatMode === "agent") button.disabled = !agentModeContract.available;
     button.setAttribute("aria-pressed", String(button.dataset.chatMode === mode));
@@ -563,7 +547,7 @@ function syncModeUI() {
   document.body.classList.toggle("chat-image-active", mode === "image" || Boolean(activeImageSource));
   if (els.modeHint) {
     els.modeHint.textContent = mode === "auto"
-      ? "Auto routes current questions, local vision, chat, and images"
+      ? "Token Gen chooses how to answer and which tools to use"
       : mode === "image"
         ? "Create, edit, restyle, or enhance an image"
         : mode === "agent"
@@ -576,9 +560,9 @@ function syncModeUI() {
 
 function syncWebUI() {
   if (!els.webQuickToggle) return;
-  const enabled = Boolean(els.webSearch.checked);
+  const enabled = els.webSearch.value === "on";
   els.webQuickToggle.setAttribute("aria-pressed", String(enabled));
-  els.webQuickToggle.disabled = els.webSearch.disabled || getMode() === "agent";
+  els.webQuickToggle.disabled = !webSearchSupported && !enabled;
   els.webQuickToggle.title = enabled ? "Always use web is on" : "Always use web for this chat";
 }
 
@@ -648,6 +632,7 @@ function updateSendState() {
 
 function absoluteImageUrl(url) {
   if (!url) return "";
+  if (url.startsWith("/api/private/")) return url;
   return url.startsWith("http") ? url : `${API_BASE}${url}`;
 }
 
@@ -787,7 +772,7 @@ function renderImageSourcePreview() {
     els.imageSourcePreview.innerHTML = "";
     return;
   }
-  const src = activeImageSource.previewUrl || activeImageSource.url || "";
+  const src = nativeMediaUrl(activeImageSource.previewUrl || activeImageSource.url || "");
   els.imageSourcePreview.innerHTML = `
     <div class="chat-image-source-card">
       ${src ? `<img src="${escapeHtml(src)}" alt="${escapeHtml(activeImageSource.name || "Selected source image")}" />` : ""}
@@ -811,7 +796,7 @@ function renderImageMaskPreview() {
     els.imageMaskPreview.innerHTML = "";
     return;
   }
-  const src = activeImageMask.previewUrl || activeImageMask.url || "";
+  const src = nativeMediaUrl(activeImageMask.previewUrl || activeImageMask.url || "");
   els.imageMaskPreview.innerHTML = `
     <div class="chat-image-source-card">
       ${src ? `<img src="${escapeHtml(src)}" alt="${escapeHtml(activeImageMask.name || "Selected edit mask")}" />` : ""}
@@ -1198,7 +1183,7 @@ function renderVisionPreview({ focus = null, announcement = "" } = {}) {
     chip.className = "chat-vision-chip";
 
     const preview = document.createElement("img");
-    preview.src = image.previewUrl || image.url || image.dataUrl || "";
+    preview.src = nativeMediaUrl(image.previewUrl || image.url || image.dataUrl || "");
     preview.alt = "";
 
     const details = document.createElement("div");
@@ -1323,7 +1308,7 @@ async function visionImageDataUrl(image) {
     ? `${HISTORY_API_PATH}/assets/${encodeURIComponent(image.assetId)}`
     : absoluteImageUrl(image.url || image.previewUrl);
   if (!url) throw new Error("An attached image is no longer available.");
-  const response = await fetch(url, { cache: "no-store", credentials: "include" });
+  const response = await apiFetch(nativeMediaUrl(url), { cache: "no-store", credentials: "include" });
   if (!response.ok) throw new Error(`Attached image could not be loaded: HTTP ${response.status}`);
   const file = new File([await response.blob()], image.name || "image", { type: image.mimeType || "image/png" });
   const prepared = await readVisionImage(file);
@@ -1338,7 +1323,7 @@ async function sourceImageDataUrl(source) {
   if (source?.image_base64) return source.image_base64;
   const url = absoluteImageUrl(source?.previewUrl || source?.url);
   if (!url) throw new Error("Source image URL is unavailable.");
-  const response = await fetch(url, { cache: "no-store" });
+  const response = await apiFetch(nativeMediaUrl(url), { cache: "no-store" });
   if (!response.ok) throw new Error(`Source image fetch failed: HTTP ${response.status}`);
   return readBlobAsDataUrl(await response.blob());
 }
@@ -1359,6 +1344,8 @@ function setStatus(text, state = "neutral") {
   els.status.textContent = text;
   els.status.dataset.state = state;
   if (els.runtimeDot) els.runtimeDot.dataset.state = state;
+  const progress = els.thread.querySelector("[data-response-progress]");
+  if (state === "busy" && progress && progress.textContent !== text) progress.textContent = text;
 }
 
 function formatNumber(value) {
@@ -1447,7 +1434,7 @@ async function historyRequest(path = "", options = {}) {
   }
   let response;
   try {
-    response = await fetch(`${HISTORY_API_PATH}${path}`, {
+    response = await apiFetch(`${HISTORY_API_PATH}${path}`, {
       ...options,
       headers,
       credentials: "include",
@@ -1532,7 +1519,7 @@ function renderBackgroundJobs() {
       : `${escapeHtml(job.kind || "image")}${escapeHtml(sample)} / ${escapeHtml(historyTimeLabel(job.updated_at))}`;
     return `
       <article class="chat-job-item" data-job-id="${escapeHtml(job.id)}">
-        ${isComplete ? `<img class="chat-job-thumbnail" src="${escapeHtml(outputUrl)}" alt="" loading="lazy" />` : `<div class="chat-job-placeholder${isActive ? " is-running" : ""}" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 4h16v16H4Z" /><path d="m4 16 5-5 4 4 3-3 4 4" /></svg></div>`}
+        ${isComplete ? `<img class="chat-job-thumbnail" src="${escapeHtml(nativeMediaUrl(outputUrl))}" alt="" loading="lazy" />` : `<div class="chat-job-placeholder${isActive ? " is-running" : ""}" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 4h16v16H4Z" /><path d="m4 16 5-5 4 4 3-3 4 4" /></svg></div>`}
         <div class="chat-job-copy">
           <div class="chat-job-heading">
             <strong>${escapeHtml(title)}</strong>
@@ -1550,7 +1537,7 @@ function renderBackgroundJobs() {
               <button class="chat-icon-button" type="button" data-job-download="${escapeHtml(job.id)}" title="Download result" aria-label="Download result">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M5 21h14" /></svg>
               </button>
-              <a class="chat-icon-button" href="${escapeHtml(outputUrl)}" target="_blank" rel="noopener noreferrer" title="Open result in new tab" aria-label="Open result in new tab">
+              <a class="chat-icon-button" href="${escapeHtml(nativeMediaUrl(outputUrl))}" target="_blank" rel="noopener noreferrer" title="Open result in new tab" aria-label="Open result in new tab">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9" /><path d="M18 13v6a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h6" /></svg>
               </a>` : ""}
             ${!isActive ? `<button class="chat-icon-button chat-job-dismiss" type="button" data-job-dismiss="${escapeHtml(job.id)}" title="Dismiss job" aria-label="Dismiss ${escapeHtml(title)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg></button>` : ""}
@@ -1565,7 +1552,7 @@ async function jobRequest(path = "", options = {}) {
   if (options.body && !headers.has("content-type")) headers.set("content-type", "application/json");
   let response;
   try {
-    response = await fetch(`${JOBS_API_PATH}${path}`, {
+    response = await apiFetch(`${JOBS_API_PATH}${path}`, {
       ...options,
       headers,
       credentials: "include",
@@ -1712,7 +1699,7 @@ async function projectRequest(path = "", options = {}) {
   }
   let response;
   try {
-    response = await fetch(`${PROJECTS_API_PATH}${path}`, {
+    response = await apiFetch(`${PROJECTS_API_PATH}${path}`, {
       ...options,
       headers,
       credentials: "include",
@@ -2265,7 +2252,7 @@ async function downloadProjectDocument(documentId) {
   if (!storedDocument || !active) return;
   setProjectStatus(`Preparing ${storedDocument.name}...`, "neutral");
   try {
-    const response = await fetch(`${PROJECTS_API_PATH}/${encodeURIComponent(active.id)}/documents/${encodeURIComponent(storedDocument.id)}/download`, {
+    const response = await apiFetch(`${PROJECTS_API_PATH}/${encodeURIComponent(active.id)}/documents/${encodeURIComponent(storedDocument.id)}/download`, {
       credentials: "include",
       cache: "no-store",
     });
@@ -2427,6 +2414,7 @@ function restoredHistoryMessage(message) {
     reasoningContent: restoredAssistantReasoning(message),
     webContext: message.web_context,
     projectContext: message.project_context,
+    savedArtifacts: message.artifacts || [],
     imageOutputs: images.map((image) => ({ ...image, url: absoluteImageUrl(image.url) })),
     imagePrompt: images[0]?.prompt || "",
     visionImages: (Array.isArray(message.vision_images) ? message.vision_images : []).map((image) => ({
@@ -3069,7 +3057,7 @@ function renderVisionMessage(message) {
     <div class="chat-vision-message${images.length > 1 ? " is-multiple" : ""}">
       ${images.map((image, index) => `
         <figure>
-          <img src="${escapeHtml(image.previewUrl || image.url || image.dataUrl || "")}" alt="${escapeHtml(image.name || `Attached image ${index + 1}`)}" loading="lazy" />
+          <img src="${escapeHtml(nativeMediaUrl(image.previewUrl || image.url || image.dataUrl || ""))}" alt="${escapeHtml(image.name || `Attached image ${index + 1}`)}" loading="lazy" />
           <figcaption>${escapeHtml(image.name || `Image ${index + 1}`)}</figcaption>
         </figure>
       `).join("")}
@@ -3077,7 +3065,54 @@ function renderVisionMessage(message) {
   `;
 }
 
-function renderAgentActivity(activity) {
+function renderResultFiles(files) {
+  return files.map(({href, label, kind, bytes, sha256}) => {
+    const url = escapeHtml(href);
+    const name = escapeHtml(label || "file");
+    if (label === "glb" || label === "stl") {
+      return `<button type="button" class="chat-text-button" data-model-download="${url}" data-format="${name}" data-bytes="${escapeHtml(String(bytes ?? ""))}" data-sha256="${escapeHtml(sha256 || "")}">Download ${name.toUpperCase()}</button><span role="status" data-model-download-status></span>`;
+    }
+    const preview = kind === "image" ? `<img loading="lazy" src="${url}" alt="Generated image">` : "";
+    const reuse = kind === "image" ? `<button type="button" class="chat-text-button" data-image-analyze="${url}">Use in next message</button>` : "";
+    return `<a href="${url}" target="_blank" rel="noreferrer">${preview}Open ${name}</a>${reuse}`;
+  }).join("");
+}
+
+function renderMediaJob(artifact, result, messageId) {
+  const title = escapeHtml(artifact.tool.replaceAll("_", " "));
+  let body = result?.files.length ? renderResultFiles(result.files) : `<span>${escapeHtml(result?.status || "Checking job…")}</span>`;
+  if (result?.retry) {
+    body += `<button type="button" class="chat-text-button" data-media-retry="${escapeHtml(artifact.pollUrl)}" data-message-id="${escapeHtml(messageId)}">Check again</button>`;
+  }
+  return `<strong>${title}</strong>${body}`;
+}
+
+async function refreshMediaResult(messageId, artifact) {
+  const url = privateResultUrl(artifact.pollUrl);
+  if (!url) return;
+  const current = () => messages.find(item => item.id === messageId);
+  while (current()) {
+    let result;
+    try {
+      const res = await apiFetch(url, { credentials: "include", cache: "no-store" });
+      const json = await res.json();
+      if (!res.ok || json.ok === false) throw new Error(apiErrorMessage(json.error, `HTTP ${res.status}`));
+      result = mediaResult(json);
+    } catch (error) {
+      result = { status: `Could not check result: ${error.message}`, files: [], retry: true };
+    }
+    const message = current();
+    if (!message) return;
+    message.mediaResults ||= new Map();
+    message.mediaResults.set(artifact.pollUrl, result);
+    const row = els.thread.querySelector(`[data-media-job="${CSS.escape(artifact.pollUrl)}"][data-message-id="${CSS.escape(messageId)}"]`);
+    if (row) row.innerHTML = renderMediaJob(artifact, result, messageId);
+    if (result.done || result.retry) return;
+    await new Promise(resolve => setTimeout(resolve, 4000));
+  }
+}
+
+function renderAgentActivity(activity, results, messageId) {
   const steps = Array.isArray(activity?.steps) ? activity.steps : [];
   const tools = Array.isArray(activity?.tools) ? activity.tools : [];
   const artifacts = Array.isArray(activity?.artifacts) ? activity.artifacts : [];
@@ -3103,14 +3138,13 @@ function renderAgentActivity(activity) {
               </div>
             `).join("")}
           </div>
-        ` : `<p class="chat-web-query">Qwen is selecting the next action.</p>`}
+        ` : ""}
         ${artifacts.length ? `
           <div class="chat-agent-artifacts">
-            ${artifacts.map((artifact) => `
-              <a href="${escapeHtml(absoluteImageUrl(artifact.pollUrl))}" target="_blank" rel="noreferrer">
-                <strong>${escapeHtml(artifact.tool.replaceAll("_", " "))}</strong>
-                <span>Open generated job ${escapeHtml(artifact.id)}</span>
-              </a>
+            ${artifacts.map(artifact => `
+              <div class="chat-agent-artifact" data-media-job="${escapeHtml(artifact.pollUrl)}" data-message-id="${escapeHtml(messageId)}">
+                ${renderMediaJob(artifact, results?.get(artifact.pollUrl), messageId)}
+              </div>
             `).join("")}
           </div>
         ` : ""}
@@ -3137,6 +3171,8 @@ function renderMessages(pending = false) {
     return;
   }
 
+  const progressText = els.status.dataset.state === "busy" ? els.status.textContent : "Preparing your response…";
+  const progress = `<span class="chat-response-progress" data-response-progress>${escapeHtml(progressText)}</span>`;
   els.thread.innerHTML = visibleMessages.map((message) => {
     const originalIndex = messages.indexOf(message);
     const content = message.role === "assistant"
@@ -3148,11 +3184,12 @@ function renderMessages(pending = false) {
         <div class="chat-bubble">
           <div class="chat-role">${message.role === "user" ? "You" : "Token Gen"}</div>
           ${renderVisionMessage(message)}
-          ${renderAgentActivity(message.agentActivity)}
+          ${renderAgentActivity(message.agentActivity, message.mediaResults, message.id)}
+          ${renderResultFiles((message.savedArtifacts || []).map(item => resultFile(item)).filter(item => item.href))}
           ${renderProjectContext(message.projectContext)}
           ${renderWebContext(message.webContext)}
           ${renderImageOutputs(message)}
-          <div class="chat-content">${content}</div>
+          <div class="chat-content">${message.awaitingReply && !message.content ? progress : content}</div>
           ${message.role === "assistant" && message.content ? `
             <div class="chat-message-actions">
               <button class="chat-message-copy" type="button" data-message-copy="${originalIndex}" title="Copy response" aria-label="Copy response">
@@ -3168,7 +3205,7 @@ function renderMessages(pending = false) {
       <div class="chat-avatar">TG</div>
       <div class="chat-bubble">
         <div class="chat-role">Token Gen</div>
-        <div class="chat-content"><span class="chat-typing">Thinking</span></div>
+        <div class="chat-content">${progress}</div>
       </div>
     </article>
   ` : "");
@@ -3186,7 +3223,7 @@ function renderImageOutputs(message) {
         <div class="chat-image-grid">
           ${outputs.map((output, index) => `
             <figure class="chat-image-card">
-              <img src="${escapeHtml(output.url)}" alt="${escapeHtml(output.alt || `Generated image sample ${index + 1}`)}" loading="lazy" />
+              <img src="${escapeHtml(nativeMediaUrl(output.url))}" alt="${escapeHtml(output.alt || `Generated image sample ${index + 1}`)}" loading="lazy" />
               <figcaption>
                 <span>Sample ${index + 1}</span>
                 <span>${escapeHtml(output.size || "")}${output.quality ? ` / ${escapeHtml(output.quality)}` : ""}</span>
@@ -3200,7 +3237,7 @@ function renderImageOutputs(message) {
                 >Download</button>
                 <a
                   class="btn btn-icon"
-                  href="${escapeHtml(output.url)}"
+                  href="${escapeHtml(nativeMediaUrl(output.url))}"
                   target="_blank"
                   rel="noreferrer"
                   title="Open image in a new tab"
@@ -3277,8 +3314,8 @@ function renderWebContext(context) {
   `;
 }
 
-function appendAssistantMessage(content = "") {
-  messages.push(createMessage("assistant", content));
+function appendAssistantMessage(content = "", extra = {}) {
+  messages.push(createMessage("assistant", content, extra));
   renderMessages(false);
   return messages.length - 1;
 }
@@ -3370,6 +3407,10 @@ async function chatPayloadMessage(message, includeReasoning) {
     dataUrl: await visionImageDataUrl(image),
   })));
   const content = [{ type: "text", text: message.content }, ...visionContentParts(resolvedImages)];
+  const editTarget = resolvedImages.findIndex(image => image.editTarget);
+  if (resolvedImages.length > 1 && editTarget >= 0) {
+    content.push({type: "text", text: `Selected edit target: Image ${editTarget + 1}.`});
+  }
   return { role: message.role, content };
 }
 
@@ -3403,7 +3444,7 @@ async function retrieveActiveProjectContext(query, projectScope) {
   };
 }
 
-async function buildPayload(userId, projectContext = null, route = routeRequest(""), projectScope = null) {
+async function buildPayload(userId, projectContext = null, route = routeRequest(), projectScope = null) {
   const system = els.system.value.trim();
   const documentContext = contextPayloadParts(uploadedDocuments);
   const systemParts = [
@@ -3411,12 +3452,18 @@ async function buildPayload(userId, projectContext = null, route = routeRequest(
     ...(projectContext?.trustedSystem ? [projectContext.trustedSystem] : []),
   ];
   const contextWindow = getModelContextWindow();
-  const history = await Promise.all(chatHistoryForPayload().map((message) => chatPayloadMessage(message, route.enableThinking)));
+  const history = await Promise.all(chatHistoryForPayload().map((message) => chatPayloadMessage(message, route.enableThinking !== false)));
   const projectMedia = Array.isArray(projectContext?.projectMedia) ? [...projectContext.projectMedia] : [];
   if (projectContext) projectContext.projectMedia = [];
 
   const payload = {
-    model: els.model.value,
+    model: els.model.value || undefined,
+    routing: {
+      mode: "auto",
+      capabilities: route.mode === "auto" ? undefined : ["text"],
+      tool_options: route.toolOptions,
+    },
+    ...(route.mode === "chat" || route.research ? { agent: { enabled: false } } : {}),
     messages: [
       ...(systemParts.length ? [{ role: "system", content: systemParts.join("\n\n") }] : []),
       ...documentContext.evidenceMessages,
@@ -3426,20 +3473,18 @@ async function buildPayload(userId, projectContext = null, route = routeRequest(
     temperature: Number(els.temperature.value || 1.0),
     enable_thinking: route.enableThinking,
     web_search: {
-      enabled: route.web,
-      research: route.research,
-      tavily_api_key: els.webApiKey.value.trim() || undefined,
+      enabled: route.web || (route.webDisabled ? false : undefined),
+      research: route.mode === "auto" ? undefined : route.research,
+      tavily_api_key: route.mode === "auto" ? undefined : els.webApiKey.value.trim() || undefined,
       fetch_mode: els.webFetchMode.value,
       max_results: route.maxResults,
       context_token_budget: route.contextTokenBudget,
-      time_range: route.timeRange,
     },
     metadata: {
       source: "token_gen_chat",
       user_id: userId,
       project_id: projectScope?.project?.id || undefined,
       requested_mode: route.mode,
-      resolved_route: route.research ? "research" : route.web ? "web" : route.vision ? "vision" : "chat",
       context_window: contextWindow,
       history_truncated: false,
     },
@@ -3524,7 +3569,7 @@ async function loadModels() {
   availableModels = models;
   visionCapabilities = json.capabilities?.vision || models[0]?.capabilities?.vision || {};
   reasoningCapabilities = json.capabilities?.reasoning || models[0]?.capabilities?.reasoning || {};
-  els.model.innerHTML = models.map((model) => `<option value="${escapeHtml(model.id)}">${escapeHtml(modelLabel(model.id))}</option>`).join("");
+  els.model.innerHTML = '<option value="">Automatic</option>' + models.map((model) => `<option value="${escapeHtml(model.id)}">${escapeHtml(modelLabel(model.id))}</option>`).join("");
   if (els.activeModel) els.activeModel.textContent = modelLabel(models[0].id);
   syncMaxOutputControl(models[0]);
   els.input.disabled = false;
@@ -3584,8 +3629,7 @@ async function loadWebSearchCapability() {
     if (webSearchSupported) {
       els.webStatus.textContent = webSearchStatus(health);
       els.webStatus.dataset.state = health.degraded ? "warn" : "good";
-      els.webSearch.disabled = false;
-      els.webSearch.checked = Boolean(health.default_enabled);
+      els.webSearch.querySelector('option[value="on"]').disabled = false;
       syncWebUI();
       syncModeUI();
       updateSendState();
@@ -3594,8 +3638,7 @@ async function loadWebSearchCapability() {
     if (res.ok && health.tavily_configured === false && health.searxng_available === false) {
       els.webStatus.textContent = "Web search is currently unavailable.";
       els.webStatus.dataset.state = "bad";
-      els.webSearch.checked = false;
-      els.webSearch.disabled = true;
+      els.webSearch.querySelector('option[value="on"]').disabled = true;
       researchSupported = false;
       syncWebUI();
       updateSendState();
@@ -3606,8 +3649,7 @@ async function loadWebSearchCapability() {
     webSearchSupported = false;
     researchSupported = false;
     webFetchModes = { direct: true, tor: false, proxy: false };
-    els.webSearch.checked = false;
-    els.webSearch.disabled = true;
+    els.webSearch.querySelector('option[value="on"]').disabled = true;
     els.webStatus.textContent = "Web search is currently unavailable.";
     els.webStatus.dataset.state = "bad";
     syncWebUI();
@@ -3616,7 +3658,8 @@ async function loadWebSearchCapability() {
   }
 }
 
-async function sendMessage(content, route = routeRequest(content)) {
+async function sendMessage(content, route = routeRequest()) {
+  const mayCreateArtifacts = route.mode === "auto" || route.agent;
   const sendViewAction = captureHistoryViewAction(historyState);
   const sendViewIsCurrent = () => historyViewActionIsCurrent(historyState, sendViewAction);
   if (!chatReady) {
@@ -3647,6 +3690,7 @@ async function sendMessage(content, route = routeRequest(content)) {
   if (route.project && !projectScope) route = { ...route, project: false };
   const projectScopeIsValid = () => !route.project
     || projectScopeIsCurrent(projectState, historyState.viewGeneration, projectScope);
+  els.send.disabled = true;
   if (attachedVisionImages.length) {
     setStatus("Preparing images locally...", "busy");
     const preparedVision = await awaitCurrentSendStep(
@@ -3659,17 +3703,22 @@ async function sendMessage(content, route = routeRequest(content)) {
   }
   if (!sendViewIsCurrent()) return;
   if (!projectScopeIsValid()) {
-    if (sendViewIsCurrent()) setStatus(PROJECT_SCOPE_RETRY_MESSAGE, "bad");
+    if (sendViewIsCurrent()) {
+      setStatus(PROJECT_SCOPE_RETRY_MESSAGE, "bad");
+      updateSendState();
+    }
     return;
   }
   messages.push(createMessage("user", content, { visionImages }));
   clearAttachedVisionImages({ release: false });
   renderMessages(true);
-  scheduleConversationSave(0);
+  if (!mayCreateArtifacts) scheduleConversationSave(0);
   els.send.disabled = true;
   els.input.disabled = true;
   setStatus(
-    route.agent
+    route.mode === "auto"
+      ? "Choosing how to answer..."
+      : route.agent
       ? "Agent is planning and choosing tools..."
       : route.research
       ? "Checking sources..."
@@ -3683,14 +3732,17 @@ async function sendMessage(content, route = routeRequest(content)) {
 
   let assistantIndex = null;
   try {
-    telemetryStage = "identity";
-    const userIdentity = await awaitCurrentSendStep(
-      sendViewIsCurrent,
-      () => getChatUserId(),
-      { controller: streamAbortController },
-    );
-    if (!userIdentity.current) return;
-    const chatUserId = userIdentity.value;
+    let chatUserId;
+    if (!mayCreateArtifacts) {
+      telemetryStage = "identity";
+      const userIdentity = await awaitCurrentSendStep(
+        sendViewIsCurrent,
+        () => getChatUserId(),
+        { controller: streamAbortController },
+      );
+      if (!userIdentity.current) return;
+      chatUserId = userIdentity.value;
+    }
     if (!projectScopeIsValid()) throw new Error(PROJECT_SCOPE_RETRY_MESSAGE);
     telemetryStage = route.project ? "project_context" : "payload";
     const preparedProjectStep = route.project
@@ -3723,6 +3775,23 @@ async function sendMessage(content, route = routeRequest(content)) {
     if (!preparedPayload.current) return;
     const payload = preparedPayload.value;
     if (!projectScopeIsValid()) throw new Error(PROJECT_SCOPE_RETRY_MESSAGE);
+    assistantIndex = appendAssistantMessage("", { awaitingReply: true });
+    if (mayCreateArtifacts) {
+      const retention = historyState.available ? historyState.currentRetention : "none";
+      payload.artifact_context = { retention };
+      if (retention !== "none") {
+        clearTimeout(historyState.saveTimer);
+        await waitForConversationSave();
+        if (!sendViewIsCurrent()) return;
+        const saved = await saveConversation(sendViewAction);
+        if (!sendViewIsCurrent()) return;
+        if (saved) {
+          payload.artifact_context.conversation_id = historyState.currentId;
+          payload.artifact_context.message_id = messages[assistantIndex].id;
+        }
+      }
+    }
+    if (!projectScopeIsValid()) throw new Error(PROJECT_SCOPE_RETRY_MESSAGE);
     telemetryStage = "request";
     const streamedResponse = await awaitCurrentSendStep(
       sendViewIsCurrent,
@@ -3751,7 +3820,6 @@ async function sendMessage(content, route = routeRequest(content)) {
       throw new Error(apiErrorMessage(errorPayload, "Chat stream request failed"));
     }
 
-    assistantIndex = appendAssistantMessage("");
     if (projectContext?.metadata) attachProjectContext(assistantIndex, projectContext.metadata);
     let assistantText = "";
     let reasoningSeen = false;
@@ -3790,7 +3858,7 @@ async function sendMessage(content, route = routeRequest(content)) {
         } catch {
           continue;
         }
-        const hasAgentActivity = route.agent && (
+        const hasAgentActivity = mayCreateArtifacts && (
           chunk.type === "agent_step"
           || chunk.type === "tool_result"
           || Array.isArray(chunk.agent_trace)
@@ -3813,7 +3881,15 @@ async function sendMessage(content, route = routeRequest(content)) {
         }
         if (chunk.error) throw new Error(apiErrorMessage(chunk.error));
         if (chunk.type === "progress") {
-          setStatus(chunk.message || "Token Gen is working...", "busy");
+          const workflowStatus = {
+            web_lookup: "Looking up sources...",
+            research: "Researching your question...",
+            agent: "Preparing tools...",
+            media: "Preparing your media...",
+            compound_media: "Preparing your media workflow...",
+            chat: "Preparing your answer...",
+          };
+          setStatus(chunk.message || workflowStatus[chunk.routing?.workflow] || "Token Gen is working...", "busy");
           continue;
         }
         if (chunk.type === "response_replacement") {
@@ -3827,12 +3903,7 @@ async function sendMessage(content, route = routeRequest(content)) {
         const webContext = chunk.web_context || chunk.webContext || (chunk.type === "web_context" ? chunk.data : null);
         if (webContext) {
           attachWebContext(assistantIndex, webContext);
-          setStatus(
-            webContext.research?.enabled
-              ? "Writing the answer..."
-              : "Writing the answer...",
-            "busy",
-          );
+          setStatus("Writing the answer...", "busy");
           continue;
         }
         const delta = chunk.choices?.[0]?.delta || {};
@@ -3845,12 +3916,12 @@ async function sendMessage(content, route = routeRequest(content)) {
         const token = typeof delta.content === "string" ? delta.content : "";
         if (token) {
           assistantText += token;
-          if (assistantText.trim().length >= 24) updateAssistantMessage(assistantIndex, assistantText);
+          if (assistantText.trim()) updateAssistantMessage(assistantIndex, assistantText);
         }
       }
     }
 
-    if (!assistantText.trim()) {
+    if (!assistantText.trim() && !agentActivity.artifacts.length) {
       throw new Error(reasoningSeen
         ? "The model reasoned but did not return a usable final answer."
         : "The model returned an empty response.");
@@ -3858,22 +3929,30 @@ async function sendMessage(content, route = routeRequest(content)) {
     if (!sendViewIsCurrent()) return;
     telemetryStage = "finalize";
     updateAssistantMessage(assistantIndex, assistantText, {
+      awaitingReply: false,
       reasoningContent: assistantReasoningContent,
-      ...(route.agent ? { agentActivity } : {}),
+      ...(messages[assistantIndex].agentActivity ? { agentActivity } : {}),
     });
     setStatus(`Response complete at ${new Date().toLocaleTimeString("en-AU")}`, "good");
+    for (const artifact of agentActivity.artifacts) {
+      void refreshMediaResult(messages[assistantIndex].id, artifact);
+    }
   } catch (error) {
     if (sendViewIsCurrent()) {
+      const partial = messages[assistantIndex];
+      const accepted = partial?.agentActivity?.artifacts || [];
       const failure = createMessage("assistant", `Request failed: ${error.message}`, {
+        ...(partial ? {id: partial.id, createdAt: partial.createdAt} : {}),
         excludeFromContext: true,
-        excludeFromHistory: true,
+        excludeFromHistory: !accepted.length,
         isError: true,
-        ...(route.agent && assistantIndex !== null
+        ...(assistantIndex !== null && messages[assistantIndex]?.agentActivity
           ? { agentActivity: messages[assistantIndex]?.agentActivity }
           : {}),
       });
       if (assistantIndex !== null) messages[assistantIndex] = failure;
       else messages.push(failure);
+      for (const artifact of accepted) void refreshMediaResult(failure.id, artifact);
       setStatus(`Chat request failed: ${error.message}`, "bad");
       void reportChatClientError(buildChatClientErrorEvent({
         error,
@@ -4027,7 +4106,7 @@ async function submitImageGeneration(prompt, settings, sampleIndex, signal) {
   const payload = buildImagePayload(prompt, settings, sampleIndex);
   const job = await createBackgroundJob("generation", payload, prompt, sampleIndex, settings.samples, signal);
   if (job) return { jobId: job.id, promptId: job.prompt_id, managed: true };
-  const res = await fetch(`${API_BASE}/api/image/generations`, {
+  const res = await apiFetch(`${API_BASE}/api/image/generations`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(payload),
@@ -4101,7 +4180,7 @@ async function downloadImage(url, filename) {
   const absoluteUrl = absoluteImageUrl(url);
   const safeName = filename || "token-gen-image.png";
   if (!absoluteUrl) throw new Error("Image URL is unavailable.");
-  const response = await fetch(absoluteUrl, { cache: "no-store" });
+  const response = await apiFetch(nativeMediaUrl(absoluteUrl), { cache: "no-store" });
   if (!response.ok) throw new Error(`Download failed: HTTP ${response.status}`);
   const blob = await response.blob();
   const objectUrl = URL.createObjectURL(blob);
@@ -4151,7 +4230,7 @@ async function submitImageEdit(prompt, settings, sampleIndex, source, sourceMode
   throwIfImageStopped(signal);
   const job = await createBackgroundJob("edit", payload, prompt, sampleIndex, settings.samples, signal);
   if (job) return { jobId: job.id, promptId: job.prompt_id, managed: true };
-  const res = await fetch(`${API_BASE}/api/image/edits`, {
+  const res = await apiFetch(`${API_BASE}/api/image/edits`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(payload),
@@ -4169,7 +4248,7 @@ async function submitImageUpscale(prompt, settings, sampleIndex, source, signal)
   throwIfImageStopped(signal);
   const job = await createBackgroundJob("upscale", payload, prompt, sampleIndex, settings.samples, signal);
   if (job) return { jobId: job.id, promptId: job.prompt_id, managed: true };
-  const res = await fetch(`${API_BASE}/api/image/upscale`, {
+  const res = await apiFetch(`${API_BASE}/api/image/upscale`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(payload),
@@ -4214,7 +4293,7 @@ async function pollImageGeneration(handle, signal) {
       if (job.status === "failed") throw new Error(job.error || "Image generation failed.");
       continue;
     }
-    const res = await fetch(`${API_BASE}/api/image/history/${encodeURIComponent(promptId)}`, {
+    const res = await apiFetch(`${API_BASE}/api/image/history/${encodeURIComponent(promptId)}`, {
       cache: "no-store",
       signal,
     });
@@ -4456,7 +4535,20 @@ els.form.addEventListener("submit", (event) => {
   }
   const content = els.input.value.trim();
   if (!content || els.send.disabled) return;
-  const route = routeRequest(content);
+  if (getMode() === "auto" && activeImageSource && !attachedVisionImages.length) {
+    const source = activeImageSource;
+    attachedVisionImages = [{
+      id: createChatRequestId(),
+      kind: "generated",
+      name: source.name || "Selected image",
+      mimeType: source.mimeType || "image/png",
+      dataUrl: source.image_base64,
+      url: source.url,
+      previewUrl: source.image_base64 || source.url || source.previewUrl,
+      editTarget: true,
+    }];
+  }
+  const route = routeRequest();
   if (route.kind !== "image" && chatIncludesVisionImages() && !visionSupported) {
     setStatus(chatReady
       ? "The active local model is not running with image understanding"
@@ -4482,7 +4574,7 @@ els.form.addEventListener("submit", (event) => {
         url: source.url,
       });
       if (els.imageSourceMode.value === "new") {
-        els.imageSourceMode.value = IMAGE_EDIT_INTENT_PATTERN.test(content) ? "edit" : "style";
+        els.imageSourceMode.value = "edit";
       }
       clearAttachedVisionImages({ preserveId: source.id });
     }
@@ -4527,6 +4619,10 @@ els.mode.addEventListener("change", () => {
     setStatus(`Connected to ${modelLabel(getSelectedModel().id)}`, "good");
   }
 });
+
+for (const field of [els.imageSize, els.imageOrientation, els.imageQuality, els.imageSamples, els.imageUpscaleScale]) {
+  field.addEventListener("change", () => { field.dataset.selected = "true"; });
+}
 
 els.imageSourceMode.addEventListener("change", () => {
   if (els.imageSourceMode.value !== "new" && !activeImageSource) {
@@ -4692,10 +4788,10 @@ els.projectDocumentList.addEventListener("click", (event) => {
 });
 
 els.webQuickToggle.addEventListener("click", () => {
-  if (els.webSearch.disabled) return;
-  els.webSearch.checked = !els.webSearch.checked;
+  if (els.webQuickToggle.disabled) return;
+  els.webSearch.value = els.webSearch.value === "on" ? "off" : "on";
   syncWebUI();
-  setStatus(els.webSearch.checked ? "Web will be used for every chat turn" : "Auto will use web only when the question needs it", "good");
+  setStatus(els.webSearch.value === "on" ? "Web search is on" : "Web search is off", "good");
   els.input.focus();
 });
 
@@ -4985,12 +5081,36 @@ els.thread.addEventListener("click", (event) => {
       els.mode.value = suggestion.dataset.suggestionMode;
       els.mode.dispatchEvent(new Event("change"));
     }
-    if (suggestion.dataset.suggestionWeb === "true" && !els.webSearch.disabled) {
-      els.webSearch.checked = true;
+    if (suggestion.dataset.suggestionWeb === "true" && webSearchSupported) {
+      els.webSearch.value = "on";
       syncWebUI();
     }
     autosizeInput();
     els.input.focus();
+    return;
+  }
+
+  const modelDownload = event.target.closest("[data-model-download]");
+  if (modelDownload) {
+    const {modelDownload: path, bytes, sha256, format} = modelDownload.dataset;
+    const status = modelDownload.nextElementSibling;
+    modelDownload.disabled = true;
+    status.textContent = "Verifying download…";
+    downloadVerifiedArtifact(path, {bytes: Number(bytes), sha256}, `token-gen-model.${format}`)
+      .then(() => { status.textContent = `Downloaded and verified ${format.toUpperCase()}.`; })
+      .catch(error => { status.textContent = error.message; })
+      .finally(() => { modelDownload.disabled = false; });
+    return;
+  }
+
+  const retry = event.target.closest("[data-media-retry]");
+  if (retry) {
+    const message = messages.find(item => item.id === retry.dataset.messageId);
+    const artifact = message?.agentActivity?.artifacts.find(item => item.pollUrl === retry.dataset.mediaRetry);
+    if (artifact) {
+      retry.disabled = true;
+      void refreshMediaResult(message.id, artifact);
+    }
     return;
   }
 
@@ -5024,7 +5144,7 @@ els.thread.addEventListener("click", (event) => {
       .then(() => setStatus("Image download started", "good"))
       .catch((error) => {
         setStatus(`Download failed: ${error.message}`, "bad");
-        window.open(absoluteImageUrl(url), "_blank", "noopener,noreferrer");
+        window.open(nativeMediaUrl(absoluteImageUrl(url)), "_blank", "noopener,noreferrer");
       })
       .finally(() => {
         downloadButton.disabled = false;

@@ -2183,6 +2183,7 @@ body.chat-page {
 }
 
 .chat-agent-tool,
+.chat-agent-artifact,
 .chat-agent-artifacts a,
 .chat-agent-citations a {
   min-width: 0;
@@ -2195,10 +2196,18 @@ body.chat-page {
   background: var(--chat-panel-2);
 }
 
+.chat-agent-artifact,
 .chat-agent-artifacts a,
 .chat-agent-citations a {
   color: var(--chat-text-soft);
   text-decoration: none;
+}
+
+.chat-agent-artifact img, .chat-bubble > a img {
+  display: block;
+  max-width: min(100%, 22rem);
+  max-height: 22rem;
+  object-fit: contain;
 }
 
 .chat-agent-tool strong,
@@ -5621,16 +5630,8 @@ select option { color: var(--color-text-primary); background: #0f1729; }
   line-height: 1;
 }
 
-.chat-typing::after {
-  content: "...";
-  animation: chatTyping 1s steps(3, end) infinite;
-}
-
-@keyframes chatTyping {
-  0% { content: ""; }
-  33% { content: "."; }
-  66% { content: ".."; }
-  100% { content: "..."; }
+.chat-response-progress {
+  color: var(--chat-text-soft);
 }
 
 .server-status-line[data-state="good"] { color: var(--accent); }

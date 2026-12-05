@@ -1,3 +1,29 @@
+## Chat media result polling — 2026-12-05
+
+Chat displays partial 3D files and continues polling until the job finishes. The signed stream and media-results test covers both an in-progress GLB and the completed GLB/STL pair.
+
+Chat verifies GLB/STL download length and SHA-256 through the same helper as the 3D panel. The desktop and phone fixture checks a saved GLB download and rejects incorrect bytes. The deployed Worker is `55b9aee7-2b78-4f66-a71a-8e55ff51a94c`, deployment `22f1da65-44fd-48cf-a0bc-397bdacaf342`, bundle SHA-256 `1a7472a91ed44b8c413a7c1d52f8a54665312031b421d7983e88aaed92abbf17`. Its prior version is `1f03bd9f-f43a-447e-aa06-422f691ab9f2`. Both the versioned and existing jobs media reads reached the owner API and returned its expected `401 invalid_authentication` for the Access service identity.
+
+## Browser caller contract 3.0 — 2026-12-04
+
+The monitor, chat, 3D, images, projects, history, jobs and telemetry declare the
+implemented version on their API requests. Native media links and saved image
+previews use the versioned Access Worker route. The Worker preserves HTTP Range
+and forwards unversioned browser traffic with its original version header.
+The Worker must precede the matching Pages assets when the Decider and
+caller-contract releases are ready.
+
+All four `node --test tools/chat-transport-options.test.mjs` cases passed.
+`node tools/chat-web-presentation.browser.cjs` passed at 1365×900 and 390×844,
+including the signed media poll, native audio link and saved source history.
+The checks used local fixtures.
+
+## 4 December 2026 — server-routed chat
+
+All conversational modes request server routing for automatic reasoning. Chat and Research explicitly request text output, Research requires full search, and Agent explicitly enables its tools. Auto lets Token Gen choose the workflow. Auto and Agent use the signed project chat stream for owner-bound media. Model, reasoning, search and image tool overrides come from the user's selections. Web search offers Automatic, Always search and Off. Explicit Image mode still uses the native FLUX editor. The pending reply shows stream progress at desktop and phone widths. Generated media uses the existing signed Worker to check jobs and open the files returned by the API. Saved chats bind generated files to their assistant message.
+
+The desktop and phone fixture passed with `node tools/chat-web-presentation.browser.cjs`. Signed transport and file retrieval passed with `node --test --test-name-pattern='^Auto and project streams' tools/chat-transport-options.test.mjs`. The explicit edit neighbour passed with `node --test --test-name-pattern='^FLUX 3 edits preserve' tools/chat-flux3.test.mjs`. The checks use fixture streams and jobs. Integration uses the server's Decider release and its owner-scoped `/api/jobs/media-results/` reads through the deployed Worker.
+
 ## FLUX 3 image client — 2026-10-17
 
 Image requests discover the active model and use its native quality canvas by default,

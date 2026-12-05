@@ -1,3 +1,4 @@
+import { apiFetch } from "./api-caller-contract.mjs";
 const API_BASE = "https://token-gen-api.owenonthenet.com";
 const $ = (selector) => document.querySelector(selector);
 
@@ -148,7 +149,7 @@ function renderObjectDetails(title, value) {
 }
 
 async function fetchJson(path) {
-  const res = await fetch(`${API_BASE}${path}?v=${Date.now()}`, { cache: "no-store" });
+  const res = await apiFetch(`${API_BASE}${path}?v=${Date.now()}`, { cache: "no-store" });
   const text = await res.text();
   let body = {};
   try {

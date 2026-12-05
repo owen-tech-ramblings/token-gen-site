@@ -1,3 +1,4 @@
+import { CALLER_VERSION, NATIVE_PREFIX, VERSION_HEADER } from "../../api-caller-contract.mjs";
 const PRIVATE_PREFIX = "/api/private";
 const PRIVATE_RESOURCES = new Set(["conversations", "projects", "jobs", "3d"]);
 const SITE_HOST = "token-gen.owenonthenet.com";
@@ -21,9 +22,15 @@ export default {
       return json(404, "not_found", "Private Token Gen route not found.");
     }
 
-    const relativePath = incoming.pathname.slice(PRIVATE_PREFIX.length);
+    const native = incoming.pathname.startsWith(NATIVE_PREFIX + "/");
+    const relativePath = incoming.pathname.slice(native ? NATIVE_PREFIX.length : PRIVATE_PREFIX.length);
     const resource = relativePath.split("/").filter(Boolean)[0];
-    if (!PRIVATE_RESOURCES.has(resource)) {
+    const allowed = native
+      ? ["GET", "HEAD"].includes(request.method) && (
+        relativePath === "/image/view" || relativePath.startsWith("/jobs/media-results/") ||
+        /^\/conversations\/assets\/[0-9a-f-]{36}$/i.test(relativePath))
+      : PRIVATE_RESOURCES.has(resource);
+    if (!allowed) {
       return json(404, "not_found", "Private Token Gen route not found.");
     }
 
@@ -37,6 +44,13 @@ export default {
     target.search = incoming.search;
 
     const headers = new Headers(request.headers);
+    if (native) {
+      const explicit = headers.get(VERSION_HEADER);
+      if (explicit !== null && explicit !== CALLER_VERSION) {
+        return json(409, "caller_version_mismatch", "Reload Token Gen to use the supported media route.");
+      }
+      headers.set(VERSION_HEADER, CALLER_VERSION);
+    }
     headers.delete("authorization");
     headers.delete("cookie");
     headers.delete("cf-access-jwt-assertion");

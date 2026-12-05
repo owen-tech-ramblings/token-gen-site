@@ -6,9 +6,9 @@
     <meta name="theme-color" content="#0d1117" />
     <title>Token Gen</title>
     <link rel="stylesheet" href="./chat-three-d.css?v=20261011" />
-    <script type="module" src="./chat-three-d.mjs?v=20261011-highest-2"></script>
+    <script type="module" src="./chat-three-d.mjs?v=caller-3.0"></script>
     <link rel="icon" href="./assets/og-future-mark.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="./styles.css?v=token-chat-agent-mode-20260825-1" />
+    <link rel="stylesheet" href="./styles.css?v=20261204-decider" />
   </head>
   <body class="chat-page">
     <main class="chat-app">
@@ -179,7 +179,7 @@
                   <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18" /></svg>
                   <span>Web</span>
                 </button>
-                <span class="chat-mode-hint" id="chatModeHint">Auto chooses chat or image from your request</span>
+                <span class="chat-mode-hint" id="chatModeHint">Token Gen chooses how to answer and which tools to use</span>
               </div>
               <span class="chat-key-hint">Enter to send</span>
             </div>
@@ -211,12 +211,13 @@
             <select id="chatModel"></select>
           </label>
           <p class="chat-capability-note" id="chatVisionStatus">Checking local image understanding...</p>
-          <label class="chat-toggle-row">
-            <span>
-              <strong>Reasoning</strong>
-              <small>Allow longer internal reasoning for difficult questions.</small>
-            </span>
-            <input id="chatReasoning" type="checkbox" checked />
+          <label class="chat-field" for="chatReasoning">
+            <span>Reasoning</span>
+            <select id="chatReasoning">
+              <option value="auto" selected>Automatic</option>
+              <option value="on">On</option>
+              <option value="off">Off</option>
+            </select>
           </label>
         </section>
 
@@ -225,12 +226,14 @@
             <span>Web and documents</span>
             <small>Add current information or private local context when needed.</small>
           </div>
-          <label class="chat-toggle-row">
-            <span>
-              <strong>Always use web</strong>
-              <small id="chatWebStatus">Checking web and research support...</small>
-            </span>
-            <input id="chatWebSearch" type="checkbox" />
+          <label class="chat-field" for="chatWebSearch">
+            <span>Web search</span>
+            <select id="chatWebSearch" aria-describedby="chatWebStatus">
+              <option value="auto" selected>Automatic</option>
+              <option value="on">Always search</option>
+              <option value="off">Off</option>
+            </select>
+            <small id="chatWebStatus">Checking web and research support...</small>
           </label>
           <div class="chat-document-budget">
             <div>
@@ -635,6 +638,6 @@ Keep responses clear and useful. Lead with the answer, without narrating search 
     <input class="chat-file-input" id="chatImageUpload" type="file" accept="image/png,image/jpeg" />
     <input class="chat-file-input" id="chatImageMaskUpload" type="file" accept="image/png,image/jpeg" />
 
-    <script type="module" src="./chat.js?v=token-chat-flux3-20261017-1"></script>
+    <script type="module" src="./chat.js?v=caller-3.0"></script>
   </body>
 </html>

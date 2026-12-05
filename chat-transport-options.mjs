@@ -1,3 +1,4 @@
+import { apiFetch } from "./api-caller-contract.mjs";
 const API_BASE = "https://token-gen-api.owenonthenet.com";
 
 export async function requestChatStream(payload, userId, loopback, fetchImpl = fetch, signal = undefined, requestId = undefined) {
@@ -8,13 +9,15 @@ export async function requestChatStream(payload, userId, loopback, fetchImpl = f
   } finally {
     delete payload.project_media;
   }
-  const request = hasProjectMedia
+  const mayCreateArtifacts = payload.routing?.mode === "auto" && payload.agent?.enabled !== false;
+  const privateStream = hasProjectMedia || mayCreateArtifacts;
+  const request = privateStream
     ? ["/api/private/projects/chat/stream", {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        ...(requestId ? { "x-token-gen-request-id": requestId } : {}),
-      },
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          ...(requestId ? { "x-token-gen-request-id": requestId, "idempotency-key": requestId } : {}),
+        },
         credentials: "include",
         body,
         ...(signal ? { signal } : {}),
@@ -31,7 +34,7 @@ export async function requestChatStream(payload, userId, loopback, fetchImpl = f
         ...(signal ? { signal } : {}),
       }];
   try {
-    return await fetchImpl(...request);
+    return await apiFetch(request[0], request[1], fetchImpl);
   } finally {
     body = "";
   }
