@@ -30,10 +30,10 @@ jobs:
         with:
           node-version: 24
 
-      - name: Check image prompts, iteration and recovery of accepted jobs
+      - name: Check history timeouts, private retries and overlapping opens
         run: >-
-          node --test --test-name-pattern='^(FLUX 3 keeps|Iterate selects|Image delivery)'
-          tools/chat-flux3.test.mjs tools/chat-image-routing.test.mjs tools/chat-image-delivery.test.mjs
+          node --test --test-name-pattern='^(History stops waiting|A history retry|a deferred first open)'
+          tools/chat-history-loading.test.mjs tools/chat-scanned-pdf-handoff.test.mjs
 
       - name: Check chat module syntax
         run: node --check chat.js

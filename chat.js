@@ -257,12 +257,13 @@ let chatReady = false;
 let chatUserIdPromise = null;
 let historyState = {
   available: false,
-  loading: true,
+  loading: false,
   conversations: [],
   currentId: null,
   currentVersion: null,
   defaultRetention: "30_days",
   currentRetention: "30_days",
+  retentionChanged: false,
   saveTimer: null,
   saving: false,
   saveQueued: null,
@@ -1421,7 +1422,10 @@ function renderConversationHistory() {
     return;
   }
   if (!historyState.available) {
-    els.historyList.innerHTML = '<p class="chat-history-empty">History is unavailable. Chat still works in this tab.</p>';
+    els.historyList.innerHTML = `
+      <p class="chat-history-empty">We couldn’t load your saved chats.</p>
+      <button class="chat-secondary-button" type="button" data-history-retry>Retry loading chats</button>
+    `;
     return;
   }
   if (!items.length) {
@@ -2484,17 +2488,31 @@ function updateHistoryControls() {
   if (els.historyDelete) els.historyDelete.disabled = !historyState.currentId;
 }
 
+// Limit only interactive reads, including time spent waiting for the response body.
+async function readHistory(path = "") {
+  const signal = AbortSignal.timeout(20_000);
+  try {
+    return await historyRequest(path, { signal });
+  } catch (error) {
+    if (signal.aborted) throw new Error("The request timed out. Please try again.");
+    throw error;
+  }
+}
+
 async function loadConversationHistory() {
+  if (historyState.loading) return;
   historyState.loading = true;
+  setHistoryStatus("Connecting private history...", "neutral", "Checking whether this chat can be saved.");
   renderConversationHistory();
   try {
-    const { json } = await historyRequest();
+    const { json } = await readHistory();
     if (!json.ok || !Array.isArray(json.conversations)) throw new Error("Private history returned an invalid response.");
     historyState.available = true;
     historyState.conversations = json.conversations;
     historyState.defaultRetention = json.preferences?.retention || "30_days";
-    if (!historyState.currentId && currentMessages().length === 0) {
-      historyState.currentRetention = historyState.defaultRetention;
+    if (!historyState.currentId && !historyState.retentionChanged) {
+      // A conversation started while offline stays local when the list recovers.
+      historyState.currentRetention = currentMessages().length ? "none" : historyState.defaultRetention;
       els.historyRetention.value = historyState.currentRetention;
     }
     setHistoryStatus(
@@ -2507,7 +2525,7 @@ async function loadConversationHistory() {
   } catch {
     historyState.available = false;
     historyState.conversations = [];
-    setHistoryStatus("History unavailable", "bad", "History is unavailable in this browser session. Chat still works normally.");
+    setHistoryStatus("New messages won’t be saved", "bad", "History is unavailable. New messages won’t be saved while you’re disconnected.");
   } finally {
     historyState.loading = false;
     renderConversationHistory();
@@ -2666,7 +2684,7 @@ async function openStoredConversation(id) {
   if (!historyViewActionIsCurrent(historyState, conversationAction)) return;
   setHistoryStatus("Opening...", "neutral", "Opening your saved chat...");
   try {
-    const { json, etag } = await historyRequest(`/${encodeURIComponent(id)}`);
+    const { json, etag } = await readHistory(`/${encodeURIComponent(id)}`);
     if (!historyViewActionIsCurrent(historyState, conversationAction)) return;
     const conversation = json.conversation;
     detachImageDelivery();
@@ -4843,6 +4861,10 @@ els.webQuickToggle.addEventListener("click", () => {
 els.webSearch.addEventListener("change", syncWebUI);
 
 els.historyList.addEventListener("click", (event) => {
+  if (event.target.closest("[data-history-retry]")) {
+    void loadConversationHistory();
+    return;
+  }
   const openButton = event.target.closest("[data-history-open]");
   if (openButton) {
     openStoredConversation(openButton.dataset.historyOpen);
@@ -4854,6 +4876,7 @@ els.historyList.addEventListener("click", (event) => {
 
 els.historyRetention.addEventListener("change", async () => {
   const retention = els.historyRetention.value;
+  historyState.retentionChanged = true;
   historyState.defaultRetention = retention;
   historyState.currentRetention = retention;
   if (retention === "none") {
@@ -5306,7 +5329,8 @@ els.clear.addEventListener("click", async () => {
   messages = [welcomeMessage()];
   historyState.currentId = null;
   historyState.currentVersion = null;
-  historyState.currentRetention = historyState.defaultRetention;
+  historyState.retentionChanged = false;
+  historyState.currentRetention = historyState.available ? historyState.defaultRetention : "none";
   els.historyRetention.value = historyState.currentRetention;
   uploadedDocuments = [];
   clearPendingScannedPdf();

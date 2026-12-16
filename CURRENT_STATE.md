@@ -1,3 +1,23 @@
+## Saved chat loading — 16 December 2026
+
+Chat waits up to 20 seconds for the saved list or an individual chat read,
+including the response body. If the list fails, Recent offers **Retry loading
+chats** and warns that new messages won’t be saved. Retrying preserves the
+draft and leaves an unsaved conversation in this tab. It sends no writes.
+Saving, deleting and uploading still use the existing request path.
+
+Verified with `node --check chat.js`, `git diff --check` and
+`node --test --test-name-pattern='^(History stops waiting|A history retry|a deferred first open)' tools/chat-history-loading.test.mjs tools/chat-scanned-pdf-handoff.test.mjs`.
+An intercepted Chromium fixture at 1365 × 900 and 390 × 844 exercised a stalled
+read, keyboard retry, HTTP 503, successful retry, draft retention and reopening
+a saved chat. All history requests in the fixture were versioned GETs.
+
+On the previous release at `https://token-gen.owenonthenet.com/chat.html`,
+signed-in history, projects and jobs stalled even though
+`https://token-gen-api.owenonthenet.com/api/chat/models` returned HTTP 200.
+The private storage stall requires separate server recovery. The browser
+checks use synthetic conversations and cannot confirm that recovery.
+
 ## Image instructions and interrupted delivery — 2026-12-16
 
 Chat Image mode keeps the FLUX 3 native quality settings and sends multiline
