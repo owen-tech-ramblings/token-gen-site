@@ -2,13 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import {createHash, webcrypto} from 'node:crypto';
 const source = fs.readFileSync(new URL('../chat.js',import.meta.url),'utf8');
 function harness(id='flux3-image-klein') {
-  const elements = Object.fromEntries(['imageSize','imageOrientation','imageQuality','imageSampler','imageScheduler','imageEditStrength','imageStatus'].map(key=>[key,{value:key==='imageSize'?'native':key==='imageQuality'?'ultra':'',dataset:{},options:[],closest:()=>({hidden:false})}]));
+  const elements = Object.fromEntries(['imageSize','imageOrientation','imageQuality','imageSampler','imageScheduler','imageEditStrength','imageStatus','imageContentFilter','imageCreativity','imageEditPreservation','imageStyle','imageSourceMode'].map(key=>[key,{value:key==='imageSize'?'native':key==='imageQuality'?'ultra':'',dataset:{},options:[],closest:()=>({hidden:false})}]));
   const catalog={current:{id,available:true,recommended_defaults:{width:id.startsWith('flux3')?4096:2048}},controls:{quality_presets:{ultra:{size:4096},draft:{size:1024}}}};
-  const context=vm.createContext({els:elements,imageModelCatalog:catalog,imageGenerationSupported:false,activeImageMask:null,Date,Math,Number,Boolean,Error,API_BASE:'https://example.test',activeImageAbortController:null,fetchJsonWithTimeout:async()=>({res:{ok:true},json:catalog}),syncImageSizeControls(){},updateSendState(){},getMode:()=> 'image',setStatus(){},clampNumber:(v,f,min,max)=>Math.max(min,Math.min(max,Number(v)||f)),imageNegativePrompt:()=> 'legacy negatives',prepareImageSourceForEdit:async s=>({image_base64:s.bytes}),loadImageElement:async()=>({naturalWidth:600,naturalHeight:400})});
+  const context=vm.createContext({els:elements,crypto:webcrypto,TextEncoder,imageModelCatalog:catalog,imageGenerationSupported:false,activeImageMask:null,Date,Math,Number,Boolean,Error,API_BASE:'https://example.test',activeImageAbortController:null,fetchJsonWithTimeout:async()=>({res:{ok:true},json:catalog}),syncImageSizeControls(){},updateSendState(){},getMode:()=> 'image',setStatus(){},clampNumber:(v,f,min,max)=>Math.max(min,Math.min(max,Number(v)||f)),imageNegativePrompt:()=> 'legacy negatives',prepareImageSourceForEdit:async s=>({image_base64:s.bytes}),loadImageElement:async()=>({naturalWidth:600,naturalHeight:400})});
   vm.runInContext(source.slice(source.indexOf('const IMAGE_STYLE_PROMPTS'), source.indexOf('const IMAGE_CONTENT_FILTER_LABELS')), context);
-  for(const name of ['isFlux3ImageModel','buildStyledImagePrompt','imageModeInstruction','imageDimensions','loadImageCapability','imageRequestForModel','buildImagePayload','buildImageEditPayload']) {
+  for(const name of ['isH3ImageModel','verifyImagePrompt','isFlux3ImageModel','buildStyledImagePrompt','imageModeInstruction','imageDimensions','loadImageCapability','imageRequestForModel','buildImagePayload','buildImageEditPayload']) {
     const code=source.match(new RegExp('(?:async )?function '+name+'\\([^]*?\\n}'));
     assert.ok(code,`missing ${name}`); vm.runInContext(code[0],context);
   }
@@ -51,4 +52,29 @@ test('FLUX 3 keeps the requested layout and limits precise edits to the requeste
   assert.match(style, /visual style only.*\npencil drawing.*\nteen-appropriate/);
   assert.match(c.buildStyledImagePrompt(text, 'restyle', settings), /Restyle the reference/);
   assert.doesNotMatch(c.buildStyledImagePrompt(text, 'edit', {...settings,preservation:'flexible'}), /Keep everything else/);
+});
+
+test('MiniMax H3 keeps text byte-for-byte on generation and masked edits',async()=>{
+  const c = harness('minimax-h3-image');
+  await c.loadImageCapability();
+  assert.equal(c.imageGenerationSupported,true);
+  assert.equal(c.els.imageContentFilter.disabled,true);
+  assert.equal(c.els.imageStyle.disabled,true);
+  const original = '  文 字 “Café” (blue:1.2) {A|B}\n\n' + 'exact  spaces '.repeat(240) + '\nEND  ';
+  const settings = {qualityKey:'ultra', styleKey:'pencil', creativity:0.8, preservation:'strict', contentFilterKey:'teen'};
+  c.activeImageMask={bytes:'mask'};
+  const edit = await c.buildImageEditPayload(original,settings,0,{bytes:'full PNG'},'edit');
+  assert.equal(edit.width,4096);
+  assert.equal(edit.height,2720);
+  assert.equal(edit.preserve_unmasked,true);
+  assert.equal(edit.image_base64,'full PNG');
+  for (const payload of [edit,c.buildImagePayload(original,settings,0)]) {
+    assert.equal(payload.prompt,original);
+    assert.equal(payload.model,'minimax-h3-image');
+    assert.equal(payload.prompt_upsampling,false);
+    for (const key of ['strength','content_rating','creativity','preservation','negative_prompt']) assert.ok(!(key in payload));
+    await c.verifyImagePrompt(payload,original);
+    assert.equal(payload.prompt_sha256,createHash('sha256').update(original).digest('hex'));
+    await assert.rejects(c.verifyImagePrompt(payload,original.trim()),/changed/);
+  }
 });

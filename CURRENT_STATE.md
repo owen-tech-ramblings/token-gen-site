@@ -1,3 +1,10 @@
+## MiniMax H3 Image support — 17 December 2026
+
+When the gateway advertises MiniMax H3-Image, Image mode sends the original
+prompt directly with a SHA-256 check. It hides unsupported prompt modifiers
+and keeps native image delivery, masks and 4K size selection. The gateway
+chooses the active model. FLUX discovery preserves the existing interface.
+
 ## Saved chat loading — 16 December 2026
 
 Chat waits up to 20 seconds for the saved list or an individual chat read,

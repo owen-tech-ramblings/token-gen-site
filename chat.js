@@ -655,6 +655,10 @@ function outputImageReference(output) {
   };
 }
 
+function isH3ImageModel() {
+  return imageModelCatalog?.current?.id === "minimax-h3-image";
+}
+
 function isFlux3ImageModel() {
   return imageModelCatalog?.current?.id === "flux3-image-klein";
 }
@@ -663,7 +667,7 @@ function imageDimensions() {
   const defaults = imageModelCatalog?.current?.recommended_defaults || {};
   const preset = imageModelCatalog?.controls?.quality_presets?.[els.imageQuality.value];
   const nativeSize = Number(preset?.size || defaults.width || 2048);
-  const size = clampNumber(els.imageSize.value, nativeSize, 512, isFlux3ImageModel() ? 4096 : 2048);
+  const size = clampNumber(els.imageSize.value, nativeSize, 512, isFlux3ImageModel() || isH3ImageModel() ? 4096 : 2048);
   const shortSide = Math.max(384, Math.round(size * 0.75));
   if (els.imageOrientation.value === "portrait") return { width: shortSide, height: size };
   if (els.imageOrientation.value === "landscape") return { width: size, height: shortSide };
@@ -719,6 +723,7 @@ function imageModeInstruction(sourceMode, settings) {
 }
 
 function buildStyledImagePrompt(prompt, sourceMode = els.imageSourceMode.value, settings = imageSettings()) {
+  if (isH3ImageModel()) return prompt;
   const style = IMAGE_STYLE_PROMPTS[settings.styleKey] || "";
   const contentFilter = IMAGE_CONTENT_FILTER_PROMPTS[settings.contentFilterKey] || IMAGE_CONTENT_FILTER_PROMPTS.standard;
   if (isFlux3ImageModel()) {
@@ -3618,15 +3623,26 @@ async function loadImageCapability() {
     const { res, json } = await fetchJsonWithTimeout(`${API_BASE}/api/image/models`, { cache: "no-store" });
     imageModelCatalog = json;
     imageGenerationSupported = Boolean(res.ok && json.ok !== false && json.current?.id && json.current.available !== false);
-    const flux3 = isFlux3ImageModel();
-    for (const element of [els.imageSampler, els.imageScheduler, els.imageEditStrength]) {
-      element.closest("label").hidden = flux3;
-      element.disabled = flux3;
+    const verbatim = isH3ImageModel();
+    const native = isFlux3ImageModel() || verbatim;
+    for (const element of [els.imageContentFilter, els.imageCreativity, els.imageStyle, els.imageEditPreservation]) {
+      element.closest("label").hidden = verbatim;
+      element.disabled = verbatim;
     }
-    for (const option of els.imageSize.options) option.disabled = Number(option.value) > (flux3 ? 4096 : 2048);
+    for (const option of els.imageSourceMode.options) {
+      if (["style", "restyle"].includes(option.value)) option.hidden = option.disabled = verbatim;
+    }
+    if (verbatim && ["style", "restyle"].includes(els.imageSourceMode.value)) els.imageSourceMode.value = "edit";
+    for (const element of [els.imageSampler, els.imageScheduler, els.imageEditStrength]) {
+      element.closest("label").hidden = native;
+      element.disabled = native;
+    }
+    for (const option of els.imageSize.options) option.disabled = Number(option.value) > (native ? 4096 : 2048);
     syncImageSizeControls();
     if (imageGenerationSupported) {
-      els.imageStatus.textContent = "Image generation is available.";
+      els.imageStatus.textContent = verbatim
+        ? "MiniMax H3-Image · Your prompt goes to the model unchanged. Include any style and details you want to keep."
+        : "Image generation is available.";
       els.imageStatus.dataset.state = "good";
       if (getMode() === "image" && !activeImageAbortController) setStatus("Ready to create an image", "good");
       updateSendState();
@@ -4055,6 +4071,10 @@ function imageSettings() {
 }
 
 function imageSummary(settings) {
+  if (isH3ImageModel()) {
+    const size = settings.sourceAspect ? "Source aspect" : settings.width + " × " + settings.height;
+    return "MiniMax H3-Image / " + size + " / " + settings.qualityLabel;
+  }
   if (settings.sourceAspect) return `Source aspect / ${settings.qualityLabel} native quality / ${settings.creativityLabel}`;
   return `${settings.width} x ${settings.height} / ${settings.qualityLabel} / ${settings.orientationLabel} / ${settings.creativityLabel}`;
 }
@@ -4068,7 +4088,7 @@ function syncImageSizeControls() {
     els.imageSizingHint.hidden = !(sourceAspect || factorUpscale);
     els.imageSizingHint.textContent = factorUpscale
       ? "Upscale keeps the source aspect ratio. Choose Fit selected size to set Size and Shape."
-      : isFlux3ImageModel() && activeImageMask ? "Masked edits return the original source size and preserve pixels outside the mask." : "Edits keep the source aspect ratio and use the selected native quality.";
+      : (isH3ImageModel() || isFlux3ImageModel()) && activeImageMask ? "Masked edits return the original source size and preserve pixels outside the mask." : "Edits keep the source aspect ratio and use the selected native quality.";
   }
 }
 
@@ -4111,8 +4131,9 @@ function imageNegativePrompt(extra = []) {
 }
 
 function imageRequestForModel(payload) {
-  if (!isFlux3ImageModel()) return payload;
-  const result = { ...payload, prompt_upsampling: true };
+  if (!isFlux3ImageModel() && !isH3ImageModel()) return payload;
+  const result = { ...payload, prompt_upsampling: !isH3ImageModel() };
+  if (isH3ImageModel()) result.model = "minimax-h3-image";
   for (const key of ["negative_prompt", "creativity", "content_rating", "strength", "denoise", "preservation", "sampler_name", "scheduler"]) delete result[key];
   if (result.mask_base64) result.preserve_unmasked = true;
   return result;
@@ -4135,9 +4156,18 @@ function buildImagePayload(prompt, settings, sampleIndex) {
   });
 }
 
+async function verifyImagePrompt(payload, original) {
+  if (payload.prompt !== original) throw new Error("Your image prompt changed before submission. Please reload Chat.");
+  const encoded = new TextEncoder().encode(original);
+  const digest = await crypto.subtle.digest("SHA-256", encoded);
+  payload.prompt_sha256 = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
 async function submitImageGeneration(prompt, settings, sampleIndex, signal) {
   throwIfImageStopped(signal);
   const payload = buildImagePayload(prompt, settings, sampleIndex);
+  if (payload.model === "minimax-h3-image") await verifyImagePrompt(payload, prompt);
+  throwIfImageStopped(signal);
   const job = await createBackgroundJob("generation", payload, prompt, sampleIndex, settings.samples, signal);
   if (job) return { jobId: job.id, promptId: job.prompt_id, managed: true };
   const res = await apiFetch(`${API_BASE}/api/image/generations`, {
@@ -4184,12 +4214,13 @@ async function buildImageEditPayload(prompt, settings, sampleIndex, source, sour
     const preparedMask = await prepareImageSourceForEdit(activeImageMask);
     payload.mask_base64 = preparedMask.image_base64;
   }
-  if (isFlux3ImageModel()) {
+  if (isFlux3ImageModel() || isH3ImageModel()) {
+    const grid = isH3ImageModel() ? 32 : 16;
     const sourceImage = await loadImageElement(preparedSource.image_base64);
     const longEdge = Number(imageModelCatalog.controls?.quality_presets?.[settings.qualityKey]?.size || 4096);
     const scale = longEdge / Math.max(sourceImage.naturalWidth, sourceImage.naturalHeight);
-    payload.width = Math.max(256, Math.round(sourceImage.naturalWidth * scale / 16) * 16);
-    payload.height = Math.max(256, Math.round(sourceImage.naturalHeight * scale / 16) * 16);
+    payload.width = Math.max(256, Math.round(sourceImage.naturalWidth * scale / grid) * grid);
+    payload.height = Math.max(256, Math.round(sourceImage.naturalHeight * scale / grid) * grid);
   }
   return imageRequestForModel(payload);
 }
@@ -4261,6 +4292,8 @@ function waitForImagePoll(signal, delay = IMAGE_POLL_INTERVAL_MS) {
 
 async function submitImageEdit(prompt, settings, sampleIndex, source, sourceMode, signal) {
   const payload = await buildImageEditPayload(prompt, settings, sampleIndex, source, sourceMode);
+  throwIfImageStopped(signal);
+  if (payload.model === "minimax-h3-image") await verifyImagePrompt(payload, prompt);
   throwIfImageStopped(signal);
   const job = await createBackgroundJob("edit", payload, prompt, sampleIndex, settings.samples, signal);
   if (job) return { jobId: job.id, promptId: job.prompt_id, managed: true };
@@ -4594,8 +4627,9 @@ els.form.addEventListener("submit", (event) => {
     setStatus("Stopping image generation...", "busy");
     return;
   }
-  const content = els.input.value.trim();
-  if (!content || els.send.disabled) return;
+  const original = els.input.value;
+  const content = getMode() === "image" ? original : original.trim();
+  if (!content.trim() || els.send.disabled) return;
   if (getMode() === "auto" && activeImageSource && !attachedVisionImages.length) {
     const source = activeImageSource;
     attachedVisionImages = [{
