@@ -627,6 +627,7 @@ function updateSendState() {
     els.send.disabled = false;
     return;
   }
+  if (!chatReady) els.input.disabled = getMode() !== "image";
   els.send.disabled = !canSendCurrentMode();
 }
 
@@ -669,10 +670,18 @@ function imageDimensions() {
 }
 
 function imageModeInstruction(sourceMode, settings) {
+  if (isFlux3ImageModel()) {
+    if (sourceMode === "style") return "Use the reference for visual style only. Follow the requested subject and composition.";
+    if (sourceMode === "restyle") return "Restyle the reference. Retain the subject and layout unless the request changes them.";
+    if (sourceMode !== "edit") return "";
+    if (settings.preservation === "flexible") return "Keep the source recognizable. Adjust supporting details as needed for the requested changes.";
+    if (settings.preservation === "balanced") return "Preserve details unrelated to the requested changes.";
+    return "Apply every requested change. Keep everything else as in the reference.";
+  }
   if (sourceMode === "edit") {
     return [
       "source image edit",
-      isFlux3ImageModel() ? `${settings.preservationLabel.toLowerCase()} preservation` : `${settings.preservationLabel.toLowerCase()} preservation, ${settings.editStrength.toFixed(2)} change strength`,
+      `${settings.preservationLabel.toLowerCase()} preservation, ${settings.editStrength.toFixed(2)} change strength`,
       settings.preservationPrompt,
       "unmentioned people identity clothing pose hands expression objects camera crop lighting composition and background preserved",
       "existing relationships and physical interactions preserved unless explicitly changed by the user",
@@ -682,7 +691,7 @@ function imageModeInstruction(sourceMode, settings) {
     return [
       "source image restyle",
       "source composition preserved, visual medium transformed",
-      isFlux3ImageModel() ? "" : `${settings.editStrength.toFixed(2)} style change strength`,
+      `${settings.editStrength.toFixed(2)} style change strength`,
       settings.preservationPrompt,
       "recognizable subject identity pose hands relationships object layout camera crop and composition preserved",
       "visual medium linework brushwork color texture and rendering technique changed to the selected style",
@@ -693,7 +702,7 @@ function imageModeInstruction(sourceMode, settings) {
     return [
       "source image style reference",
       "borrow palette texture medium lighting and mood only",
-      isFlux3ImageModel() ? "" : `${settings.editStrength.toFixed(2)} style reference strength`,
+      `${settings.editStrength.toFixed(2)} style reference strength`,
       "new composition matching the requested subject, no copied identity or exact composition unless requested",
     ].join(", ");
   }
@@ -711,6 +720,11 @@ function imageModeInstruction(sourceMode, settings) {
 function buildStyledImagePrompt(prompt, sourceMode = els.imageSourceMode.value, settings = imageSettings()) {
   const style = IMAGE_STYLE_PROMPTS[settings.styleKey] || "";
   const contentFilter = IMAGE_CONTENT_FILTER_PROMPTS[settings.contentFilterKey] || IMAGE_CONTENT_FILTER_PROMPTS.standard;
+  if (isFlux3ImageModel()) {
+    // Canvas, quality and masking are graph inputs. Preserve the user's exact layout.
+    const creativity = settings.creativity === 0.5 ? "" : settings.creativityPrompt;
+    return [prompt, imageModeInstruction(sourceMode, settings), style, creativity, contentFilter].filter(Boolean).join("\n");
+  }
   return [
     prompt,
     imageModeInstruction(sourceMode, settings),
@@ -2655,6 +2669,7 @@ async function openStoredConversation(id) {
     const { json, etag } = await historyRequest(`/${encodeURIComponent(id)}`);
     if (!historyViewActionIsCurrent(historyState, conversationAction)) return;
     const conversation = json.conversation;
+    detachImageDelivery();
     releaseConversationVisionPreviews();
     messages = conversation.messages?.length
       ? conversation.messages.map(restoredHistoryMessage)
@@ -2676,6 +2691,8 @@ async function openStoredConversation(id) {
     setRailOpen(false);
     setHistoryStatus("Saved", "good", "This saved chat is private to your signed-in account.");
     setStatus(`Opened ${conversation.title || "saved chat"}`, "good");
+    updateSendState();
+    void resumeImageDelivery();
     els.input.focus();
   } catch (error) {
     if (historyViewActionIsCurrent(historyState, conversationAction)) setHistoryStatus("Could not open chat", "bad", error.message);
@@ -3541,10 +3558,9 @@ function disableChat(reason = "Token Gen API model discovery failed") {
   els.model.innerHTML = `<option value="">API unavailable</option>`;
   if (els.activeModel) els.activeModel.textContent = "API unavailable";
   syncMaxOutputControl({ max_model_len: DEFAULT_CONTEXT_WINDOW });
-  els.input.disabled = true;
-  els.send.disabled = true;
   syncVisionCapability();
-  setStatus(reason, "bad");
+  updateSendState();
+  if (getMode() !== "image") setStatus(reason, "bad");
   renderDocuments();
 }
 
@@ -3572,17 +3588,16 @@ async function loadModels() {
   els.model.innerHTML = '<option value="">Automatic</option>' + models.map((model) => `<option value="${escapeHtml(model.id)}">${escapeHtml(modelLabel(model.id))}</option>`).join("");
   if (els.activeModel) els.activeModel.textContent = modelLabel(models[0].id);
   syncMaxOutputControl(models[0]);
-  els.input.disabled = false;
+  els.input.disabled = isImageGenerationRunning();
   chatReady = true;
   syncVisionCapability();
-  setStatus(`Connected to ${modelLabel(models[0].id)}`, "good");
+  if (getMode() !== "image") setStatus(`Connected to ${modelLabel(models[0].id)}`, "good");
   renderDocuments();
 }
 
 async function loadImageCapability() {
   try {
-    const res = await fetch(`${API_BASE}/api/image/models`, { cache: "no-store" });
-    const json = await res.json().catch(() => ({}));
+    const { res, json } = await fetchJsonWithTimeout(`${API_BASE}/api/image/models`, { cache: "no-store" });
     imageModelCatalog = json;
     imageGenerationSupported = Boolean(res.ok && json.ok !== false && json.current?.id && json.current.available !== false);
     const flux3 = isFlux3ImageModel();
@@ -3595,6 +3610,7 @@ async function loadImageCapability() {
     if (imageGenerationSupported) {
       els.imageStatus.textContent = "Image generation is available.";
       els.imageStatus.dataset.state = "good";
+      if (getMode() === "image" && !activeImageAbortController) setStatus("Ready to create an image", "good");
       updateSendState();
       return;
     }
@@ -4207,7 +4223,7 @@ function throwIfImageStopped(signal) {
   if (signal?.aborted) throw imageStoppedError();
 }
 
-function waitForImagePoll(signal) {
+function waitForImagePoll(signal, delay = IMAGE_POLL_INTERVAL_MS) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
       reject(imageStoppedError());
@@ -4220,7 +4236,7 @@ function waitForImagePoll(signal) {
     const timeout = setTimeout(() => {
       signal?.removeEventListener("abort", onAbort);
       resolve();
-    }, IMAGE_POLL_INTERVAL_MS);
+    }, delay);
     signal?.addEventListener("abort", onAbort, { once: true });
   });
 }
@@ -4278,208 +4294,200 @@ function historyExecutionError(json) {
   return "";
 }
 
+async function readImageStatus(handle, signal) {
+  if (handle.jobId) {
+    const { json } = await jobRequest(`/${encodeURIComponent(handle.jobId)}`, { signal });
+    if (json.job?.id !== handle.jobId) throw new SyntaxError("Invalid job status response.");
+    return json.job;
+  }
+  const id = handle.promptId || handle;
+  const res = await apiFetch(`${API_BASE}/api/image/history/${encodeURIComponent(id)}`, {
+    cache: "no-store", signal,
+  });
+  const body = await res.json().catch(() => null);
+  if (!res.ok || body?.ok === false) {
+    const message = typeof body?.error === "string" ? body.error : body?.error?.message;
+    const error = new Error(message || body?.message || `Image history failed: HTTP ${res.status}`);
+    error.status = res.status;
+    // The gateway can return 502 with a synthetic "failed" status when
+    // it could not read the provider. A real terminal result arrives on 200.
+    if (res.ok) error.job = body;
+    throw error;
+  }
+  if (!body || (!body.status && !body.data && !Array.isArray(body.outputs))) {
+    throw new SyntaxError("Invalid image status response.");
+  }
+  return body;
+}
+
+function imageJobFailed(job) {
+  return ["failed", "error", "cancelled", "canceled", "expired"].includes(job?.status);
+}
+
 async function pollImageGeneration(handle, signal) {
-  const jobId = typeof handle === "object" ? handle.jobId : null;
-  const promptId = typeof handle === "object" ? handle.promptId : handle;
+  let failures = 0;
   while (true) {
-    await waitForImagePoll(signal);
+    await waitForImagePoll(signal, Math.min(15_000, IMAGE_POLL_INTERVAL_MS * 2 ** Math.min(failures, 4)));
     throwIfImageStopped(signal);
-    if (jobId) {
-      const { json } = await jobRequest(`/${encodeURIComponent(jobId)}`, { signal });
-      const job = json.job;
-      if (!job?.id) throw new Error("The background job queue returned an invalid response.");
-      upsertBackgroundJob(job);
-      if (job.status === "completed" && Array.isArray(job.outputs) && job.outputs.length) return job.outputs;
-      if (job.status === "failed") throw new Error(job.error || "Image generation failed.");
+    // A suspended phone connection may never finish a read. Only GETs are retried.
+    const read = new AbortController();
+    const abort = () => read.abort();
+    signal?.addEventListener("abort", abort, { once: true });
+    const timeout = setTimeout(abort, 30_000);
+    let job;
+    try {
+      job = await readImageStatus(handle, read.signal);
+    } catch (error) {
+      throwIfImageStopped(signal);
+      const transient = [0, 408, 425, 429].includes(error.status) || error.status >= 500 ||
+        ["AbortError", "TypeError", "SyntaxError"].includes(error.name);
+      if (imageJobFailed(error.job) || !transient) throw error;
+      failures += 1;
       continue;
+    } finally {
+      clearTimeout(timeout);
+      signal?.removeEventListener("abort", abort);
     }
-    const res = await apiFetch(`${API_BASE}/api/image/history/${encodeURIComponent(promptId)}`, {
-      cache: "no-store",
-      signal,
-    });
-    const json = await res.json().catch(() => ({}));
-    if (!res.ok || json.ok === false) {
-      throw new Error(json.error || json.message || `Image history failed: HTTP ${res.status}`);
+    throwIfImageStopped(signal);
+    failures = 0;
+    if (handle.jobId) upsertBackgroundJob(job);
+    const failure = historyExecutionError(job);
+    if (failure || imageJobFailed(job)) {
+      throw new Error(failure || job.error?.message || (typeof job.error === "string" && job.error) || "Image generation failed.");
     }
-    const nestedError = historyExecutionError(json);
-    if (nestedError) throw new Error(nestedError);
-    if (Array.isArray(json.outputs) && json.outputs.length) return json.outputs;
-    if (json.status === "failed" || json.status === "error") {
-      throw new Error("Image generation failed.");
-    }
+    if (Array.isArray(job.outputs) && job.outputs.length && (!handle.jobId || job.status === "completed")) return job.outputs;
   }
 }
 
-async function generateImageSamplesSequentially(prompt, assistantIndex, signal) {
-  const settings = imageSettings();
+// Keep only accepted IDs in this tab, keyed by the saved assistant message.
+// An unsaved chat or a browser that blocks storage can still poll in memory.
+const PENDING_IMAGES_KEY = "tg.pendingImages.v1";
+
+function pendingImageDeliveries() {
+  try {
+    const items = JSON.parse(sessionStorage.getItem(PENDING_IMAGES_KEY) || "[]");
+    const current = items.filter(item => item.expires > Date.now() && Array.isArray(item.handles));
+    if (items.length !== current.length) storePendingImages(current);
+    return current;
+  } catch {
+    return [];
+  }
+}
+
+function storePendingImages(items) {
+  try {
+    if (items.length) sessionStorage.setItem(PENDING_IMAGES_KEY, JSON.stringify(items.slice(-12)));
+    else sessionStorage.removeItem(PENDING_IMAGES_KEY);
+  } catch { /* Browser storage is optional. */ }
+}
+
+function rememberImageHandles(id, handles) {
+  if (!historyState.available || historyState.currentRetention === "none") return;
+  const items = pendingImageDeliveries().filter(item => item.id !== id);
+  items.push({
+    id, expires: Date.now() + 60 * 60 * 1000,
+    handles: handles.map(handle => handle.jobId ? { jobId: handle.jobId } : { promptId: handle.promptId }),
+  });
+  storePendingImages(items);
+}
+
+function forgetImageHandles(id) {
+  storePendingImages(pendingImageDeliveries().filter(item => item.id !== id));
+}
+
+async function displayImageSamples(prompt, assistantIndex, handles, signal, details = {}) {
   const outputs = [];
+  for (const [index, handle] of handles.entries()) {
+    throwIfImageStopped(signal);
+    const progress = `Rendering image ${index + 1} of ${handles.length}...`;
+    setStatus(progress, "busy");
+    updateAssistantImageMessage(assistantIndex, { imageProgress: progress });
+    const results = await pollImageGeneration(handle, signal);
+    throwIfImageStopped(signal);
+    for (const output of results) {
+      outputs.push({
+        ...output, ...outputImageReference(output), ...details,
+        prompt, alt: prompt, url: absoluteImageUrl(output.url),
+      });
+    }
+    const complete = index + 1 === handles.length;
+    updateAssistantImageMessage(assistantIndex, {
+      imageOutputs: [...outputs],
+      imageProgress: "",
+      content: complete ? "Image generation complete." : "Choose any completed sample, or wait for the rest.",
+    });
+  }
+}
+
+async function queueImageSamples(prompt, assistantIndex, signal, settings, submit, details) {
+  const id = messages[assistantIndex].id;
   const handles = [];
+  let submissionFailure;
   for (let index = 0; index < settings.samples; index += 1) {
     throwIfImageStopped(signal);
     updateAssistantImageMessage(assistantIndex, {
       imageProgress: `Queueing sample ${index + 1} of ${settings.samples}...`,
-      content: "",
     });
-    handles.push(await submitImageGeneration(prompt, settings, index, signal));
-  }
-  for (let index = 0; index < settings.samples; index += 1) {
-    throwIfImageStopped(signal);
-    const label = `sample ${index + 1} of ${settings.samples}`;
-    updateAssistantImageMessage(assistantIndex, {
-      imageProgress: `Generating ${label}...`,
-      content: outputs.length ? "Still generating the remaining samples." : "",
-    });
-    setStatus(`Generating image ${index + 1} of ${settings.samples}...`, "busy");
-    updateAssistantImageMessage(assistantIndex, { imageProgress: `Rendering ${label}...` });
-    const sampleOutputs = await pollImageGeneration(handles[index], signal);
-    for (const output of sampleOutputs) {
-      const imageRef = outputImageReference(output);
-      outputs.push({
-        ...output,
-        ...(imageRef || {}),
-        prompt,
-        quality: settings.qualityLabel,
-        size: imageSummary(settings),
-        alt: prompt,
-        url: absoluteImageUrl(output.url),
-      });
+    try {
+      handles.push(await submit(index));
+    } catch (error) {
+      if (!handles.length || signal.aborted) throw error;
+      submissionFailure = error;
+      break;
     }
-    updateAssistantImageMessage(assistantIndex, {
-      imageOutputs: [...outputs],
-      imageProgress: index + 1 < settings.samples ? `Completed ${label}. Starting next sample...` : "",
-      content: index + 1 < settings.samples ? "Choose any completed sample, or wait for the rest." : "Image generation complete.",
-    });
+    throwIfImageStopped(signal);
+    rememberImageHandles(id, handles);
   }
+  await displayImageSamples(prompt, assistantIndex, handles, signal, details);
+  if (submissionFailure) throw submissionFailure;
+}
+
+async function generateImageSamplesSequentially(prompt, assistantIndex, signal) {
+  const settings = imageSettings();
+  await queueImageSamples(prompt, assistantIndex, signal, settings,
+    index => submitImageGeneration(prompt, settings, index, signal),
+    { quality: settings.qualityLabel, size: imageSummary(settings) });
 }
 
 async function generateImageEditSamplesSequentially(prompt, assistantIndex, sourceMode, signal) {
   const settings = imageSettings();
   const source = activeImageSource;
-  const outputs = [];
-  const handles = [];
-  for (let index = 0; index < settings.samples; index += 1) {
-    throwIfImageStopped(signal);
-    updateAssistantImageMessage(assistantIndex, {
-      imageProgress: `Queueing sample ${index + 1} of ${settings.samples}...`,
-      content: "",
-    });
-    handles.push(await submitImageEdit(prompt, settings, index, source, sourceMode, signal));
-  }
-  for (let index = 0; index < settings.samples; index += 1) {
-    throwIfImageStopped(signal);
-    const label = `sample ${index + 1} of ${settings.samples}`;
-    updateAssistantImageMessage(assistantIndex, {
-      imageProgress: `${sourceMode === "style" ? "Using source style for" : sourceMode === "restyle" ? "Restyling" : "Editing"} ${label}...`,
-      content: outputs.length ? "Still generating the remaining samples." : "",
-    });
-    setStatus(`${sourceMode === "style" ? "Generating style reference image" : sourceMode === "restyle" ? "Restyling image" : "Editing image"} ${index + 1} of ${settings.samples}...`, "busy");
-    updateAssistantImageMessage(assistantIndex, { imageProgress: `Rendering ${label}...` });
-    const sampleOutputs = await pollImageGeneration(handles[index], signal);
-    for (const output of sampleOutputs) {
-      const imageRef = outputImageReference(output);
-      outputs.push({
-        ...output,
-        ...(imageRef || {}),
-        prompt,
-        quality: settings.qualityLabel,
-        size: imageSummary(settings),
-        alt: prompt,
-        url: absoluteImageUrl(output.url),
-      });
-    }
-    updateAssistantImageMessage(assistantIndex, {
-      imageOutputs: [...outputs],
-      imageProgress: index + 1 < settings.samples ? `Completed ${label}. Starting next sample...` : "",
-      content: index + 1 < settings.samples ? "Choose any completed sample, or wait for the rest." : "Image edit complete.",
-    });
-  }
+  await queueImageSamples(prompt, assistantIndex, signal, settings,
+    index => submitImageEdit(prompt, settings, index, source, sourceMode, signal),
+    { quality: settings.qualityLabel, size: imageSummary(settings) });
 }
 
 async function generateImageUpscaleSamplesSequentially(prompt, assistantIndex, signal) {
   const settings = imageSettings();
   const source = activeImageSource;
-  const outputs = [];
-  const handles = [];
-  for (let index = 0; index < settings.samples; index += 1) {
-    throwIfImageStopped(signal);
-    updateAssistantImageMessage(assistantIndex, {
-      imageProgress: `Queueing sample ${index + 1} of ${settings.samples}...`,
-      content: "",
-    });
-    handles.push(await submitImageUpscale(prompt, settings, index, source, signal));
-  }
-  for (let index = 0; index < settings.samples; index += 1) {
-    throwIfImageStopped(signal);
-    const label = `sample ${index + 1} of ${settings.samples}`;
-    updateAssistantImageMessage(assistantIndex, {
-      imageProgress: `Enhancing ${label}...`,
-      content: outputs.length ? "Still enhancing the remaining samples." : "",
-    });
-    setStatus(`Enhancing image ${index + 1} of ${settings.samples}...`, "busy");
-    updateAssistantImageMessage(assistantIndex, { imageProgress: `Rendering enhanced ${label}...` });
-    const sampleOutputs = await pollImageGeneration(handles[index], signal);
-    for (const output of sampleOutputs) {
-      const imageRef = outputImageReference(output);
-      outputs.push({
-        ...output,
-        ...(imageRef || {}),
-        prompt,
-        quality: "Deterministic enhance",
-        size: settings.upscaleScale === 1
-          ? `${settings.width} x ${settings.height} / Fit selected size / ${settings.upscaleMethod}`
-          : `${settings.upscaleScale}x / Source aspect / ${settings.upscaleMethod}`,
-        alt: prompt,
-        url: absoluteImageUrl(output.url),
-      });
-    }
-    updateAssistantImageMessage(assistantIndex, {
-      imageOutputs: [...outputs],
-      imageProgress: index + 1 < settings.samples ? `Completed ${label}. Starting next sample...` : "",
-      content: index + 1 < settings.samples ? "Choose any completed sample, or wait for the rest." : "Image enhance complete.",
-    });
-  }
+  const size = settings.upscaleScale === 1
+    ? `${settings.width} x ${settings.height} / Fit selected size / ${settings.upscaleMethod}`
+    : `${settings.upscaleScale}x / Source aspect / ${settings.upscaleMethod}`;
+  await queueImageSamples(prompt, assistantIndex, signal, settings,
+    index => submitImageUpscale(prompt, settings, index, source, signal),
+    { quality: "Deterministic enhance", size });
 }
 
-async function sendImageMessage(content, sourceVisionImages = []) {
-  await loadImageCapability();
-  if (!imageGenerationSupported) {
-    setStatus("Image generation is unavailable", "bad");
-    return;
-  }
-  if (activeImageAbortController) return;
-  activeImageAbortController = new AbortController();
-  const signal = activeImageAbortController.signal;
-  const visionImages = sourceVisionImages.length ? await prepareVisionImagesForSend(sourceVisionImages) : [];
-  messages.push(createMessage("user", content, { visionImages }));
-  const assistantIndex = appendAssistantMessage("");
-  updateAssistantImageMessage(assistantIndex, {
-    imagePrompt: content,
-    imageOutputs: [],
-    imageProgress: "Preparing image generation...",
-  });
+function detachImageDelivery() {
+  if (!activeImageAbortController) return;
+  activeImageAbortController.abort();
+  activeImageAbortController = null;
+  els.input.disabled = false;
+}
+
+async function watchImageDelivery(assistantIndex, run) {
+  const id = messages[assistantIndex].id;
+  const controller = new AbortController();
+  activeImageAbortController = controller;
   updateSendState();
   els.input.disabled = true;
-  scheduleConversationSave(0);
-
   try {
-    const sourceMode = els.imageSourceMode.value;
-      if (sourceMode === "edit" || sourceMode === "restyle" || sourceMode === "style" || sourceMode === "upscale") {
-      if (!activeImageSource) {
-        throw new Error(sourceMode === "style"
-          ? "Upload an image to use as the style reference."
-          : "Upload an image or choose Iterate on a generated image first.");
-      }
-      if (sourceMode === "upscale") {
-        await generateImageUpscaleSamplesSequentially(content, assistantIndex, signal);
-      } else {
-        await generateImageEditSamplesSequentially(content, assistantIndex, sourceMode, signal);
-      }
-    } else {
-      await generateImageSamplesSequentially(content, assistantIndex, signal);
-    }
+    await run(controller.signal);
+    if (activeImageAbortController !== controller) return;
     setStatus(`Image generation complete at ${new Date().toLocaleTimeString("en-AU")}`, "good");
   } catch (error) {
-    const stopped = error.name === "AbortError" || signal.aborted;
+    if (activeImageAbortController !== controller) return;
+    const stopped = controller.signal.aborted;
     updateAssistantImageMessage(assistantIndex, {
       content: stopped
         ? jobState.available
@@ -4490,13 +4498,55 @@ async function sendImageMessage(content, sourceVisionImages = []) {
     });
     setStatus(stopped ? "Image generation stopped" : "Image request failed", stopped ? "good" : "bad");
   } finally {
-    activeImageAbortController = null;
-    updateSendState();
-    els.input.disabled = false;
-    els.input.focus();
-    renderMessages(false);
-    scheduleConversationSave(0);
+    // Switching chats detaches this watcher, leaving its accepted IDs for reopen.
+    if (activeImageAbortController === controller) {
+      forgetImageHandles(id);
+      activeImageAbortController = null;
+      els.input.disabled = false;
+      updateSendState();
+      els.input.focus();
+      renderMessages(false);
+      scheduleConversationSave(0);
+    }
   }
+}
+
+async function resumeImageDelivery() {
+  if (!historyState.available || historyState.currentRetention === "none" || activeImageAbortController) return;
+  const pending = pendingImageDeliveries();
+  for (const [index, message] of messages.entries()) {
+    if (message.role !== "assistant") continue;
+    const item = pending.find(entry => entry.id === message.id);
+    if (!item?.handles.length) continue;
+    const prompt = messages[index - 1]?.role === "user" ? messages[index - 1].content : "";
+    await watchImageDelivery(index, signal => displayImageSamples(prompt, index, item.handles, signal));
+    return;
+  }
+}
+
+async function sendImageMessage(content, sourceVisionImages = []) {
+  if (activeImageAbortController) return;
+  if (!imageGenerationSupported) await loadImageCapability();
+  if (!imageGenerationSupported || activeImageAbortController) {
+    if (!imageGenerationSupported) setStatus("Image generation is unavailable", "bad");
+    return;
+  }
+  // Send the original directly to the image service. No separate history upload is needed.
+  messages.push(createMessage("user", content, { visionImages: sourceVisionImages }));
+  const assistantIndex = appendAssistantMessage("", {
+    imagePrompt: content, imageOutputs: [], imageProgress: "Preparing image generation...",
+  });
+  const sourceMode = els.imageSourceMode.value;
+  scheduleConversationSave(0);
+  await watchImageDelivery(assistantIndex, async signal => {
+    if (sourceMode === "upscale") {
+      await generateImageUpscaleSamplesSequentially(content, assistantIndex, signal);
+    } else if (["edit", "restyle", "style"].includes(sourceMode)) {
+      await generateImageEditSamplesSequentially(content, assistantIndex, sourceMode, signal);
+    } else {
+      await generateImageSamplesSequentially(content, assistantIndex, signal);
+    }
+  });
 }
 
 function autosizeInput() {
@@ -4515,13 +4565,6 @@ function applyRestyleDefaults() {
   els.imageEditPreservation.value = "flexible";
   els.imageEditStrength.value = "0.65";
   if (els.imageCreativity.value === "0.25") els.imageCreativity.value = "0.50";
-  syncImageEditStrengthValue();
-}
-
-function applyImageIterationDefaults() {
-  els.imageSourceMode.value = "edit";
-  els.imageEditPreservation.value = "flexible";
-  els.imageEditStrength.value = "0.58";
   syncImageEditStrengthValue();
 }
 
@@ -4604,6 +4647,8 @@ els.model.addEventListener("change", () => {
 els.mode.addEventListener("change", () => {
   syncModeUI();
   syncWebUI();
+  if (getMode() === "image" && !imageGenerationSupported) void loadImageCapability();
+  if (!chatReady && imageGenerationSupported && getMode() === "image" && !activeImageAbortController) setStatus("Ready to create an image", "good");
   updateSendState();
   if (getMode() === "image" && !imageGenerationSupported) {
     setStatus("Image generation is unavailable", "bad");
@@ -4811,6 +4856,10 @@ els.historyRetention.addEventListener("change", async () => {
   const retention = els.historyRetention.value;
   historyState.defaultRetention = retention;
   historyState.currentRetention = retention;
+  if (retention === "none") {
+    const ids = new Set(messages.map(message => message.id));
+    storePendingImages(pendingImageDeliveries().filter(item => !ids.has(item.id)));
+  }
   const preferenceSaved = await saveHistoryPreference(retention);
   if (retention === "none") {
     if (historyState.saveTimer) {
@@ -5218,9 +5267,8 @@ els.thread.addEventListener("click", (event) => {
     image,
   });
   els.mode.value = "image";
-  applyImageIterationDefaults();
+  els.imageSourceMode.value = "edit";
   syncModeUI();
-  els.input.value = `Create a distinct variation of this image while preserving the main subject: ${prompt}`;
   autosizeInput();
   updateSendState();
   els.input.focus();
@@ -5253,6 +5301,7 @@ els.clear.addEventListener("click", async () => {
     await flushConversationSave(newChatAction.action);
   }
   if (!historyViewActionIsCurrent(historyState, newChatAction.action)) return;
+  detachImageDelivery();
   releaseConversationVisionPreviews();
   messages = [welcomeMessage()];
   historyState.currentId = null;
@@ -5302,6 +5351,7 @@ loadWebSearchCapability();
 loadImageCapability();
 
 window.addEventListener("focus", () => {
+  if (!imageGenerationSupported) void loadImageCapability();
   if (!historyState.available && !historyState.loading) loadConversationHistory();
   if (!jobState.available && !jobState.loading) loadBackgroundJobs();
   else refreshActiveJobs({ immediate: true });

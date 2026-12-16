@@ -10,19 +10,13 @@ test("Auto delegates image intent to the server while explicit Image uses the na
   assert.doesNotMatch(chatJs, /IMAGE_(?:EDIT_)?INTENT_PATTERN/);
 });
 
-test("Iterate selects variation defaults before submitting another edit", () => {
-  assert.match(
-    chatJs,
-    /function applyImageIterationDefaults\(\)\s*{[\s\S]*?imageSourceMode\.value\s*=\s*"edit";[\s\S]*?imageEditPreservation\.value\s*=\s*"flexible";[\s\S]*?imageEditStrength\.value\s*=\s*"0\.58";[\s\S]*?syncImageEditStrengthValue\(\);[\s\S]*?}/,
-    "Iteration must request a visibly different edit instead of retaining Precise / 0.20 defaults",
-  );
-
-  const iterateHandler = chatJs.slice(
-    chatJs.indexOf('const button = event.target.closest("[data-image-iterate]")'),
-    chatJs.indexOf("els.imageSourcePreview.addEventListener", chatJs.indexOf('const button = event.target.closest("[data-image-iterate]")')),
-  );
-  assert.match(iterateHandler, /applyImageIterationDefaults\(\)/);
-  assert.match(iterateHandler, /Create a distinct variation of this image/);
+test("Iterate selects the source without replacing the draft or preservation preference", () => {
+  const start = chatJs.indexOf('const button = event.target.closest("[data-image-iterate]")');
+  assert.ok(start > 0);
+  const handler = chatJs.slice(start, chatJs.indexOf("els.imageSourcePreview.addEventListener", start));
+  assert.match(handler, /setActiveImageSource\(/);
+  assert.match(handler, /els\.imageSourceMode\.value = "edit"/);
+  assert.doesNotMatch(handler, /els\.(input|imageEditPreservation|imageEditStrength)\.value\s*=|applyImageIterationDefaults/);
 });
 
 test("comparison keeps every ordered attachment while edits use only the explicit target", () => {

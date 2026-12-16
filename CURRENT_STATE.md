@@ -1,3 +1,25 @@
+## Image instructions and interrupted delivery — 2026-12-16
+
+Chat Image mode keeps the FLUX 3 native quality settings and sends multiline
+instructions first. Iterate selects the result for editing and preserves the
+draft and precision preference. Image mode can work with text models offline.
+New edit inputs go directly to the image service without a second history
+upload. The uploaded original will therefore stay out of saved source previews.
+
+Only status reads retry. Reopening a saved conversation in the same tab can
+resume an accepted request for up to an hour using the assistant message ID.
+The tab record holds IDs and expiry only. Unsaved chats and browsers blocking
+session storage rely on the open page. Stop ends the watch. No POST is replayed.
+
+Checked with `node --check chat.js`, `git diff --check` and
+`node --test --test-name-pattern='^(FLUX 3|Iterate selects|Image delivery)' tools/chat-flux3.test.mjs tools/chat-image-routing.test.mjs tools/chat-image-delivery.test.mjs`.
+A 390 × 844 Chromium fixture intercepted all requests to
+`https://token-gen.owenonthenet.com/chat.html` and its APIs. With text discovery
+unavailable it recovered a dropped read across reload and completed three
+successive edits. Four synthetic submissions preserved the source and prompt
+layout. This verifies browser behavior only. No live inference or visual
+assessment was performed for this site change.
+
 ## Chat media result polling — 2026-12-05
 
 Chat displays partial 3D files and continues polling until the job finishes. The signed stream and media-results test covers both an in-progress GLB and the completed GLB/STL pair.
