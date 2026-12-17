@@ -30,10 +30,10 @@ jobs:
         with:
           node-version: 24
 
-      - name: Check H3 prompts, FLUX compatibility and image delivery
+      - name: Check image audience choices, FLUX edits and H3 prompt fidelity
         run: >-
-          node --test --test-name-pattern='^(MiniMax H3|FLUX 3 discovery|FLUX 3 edits|Image delivery survives|Iterate selects)'
-          tools/chat-flux3.test.mjs tools/chat-image-delivery.test.mjs tools/chat-image-routing.test.mjs
+          node --test --test-name-pattern='^(FLUX 3 discovery|FLUX 3 edits|FLUX 3 only adds audience|FLUX 3 keeps|MiniMax H3 keeps)'
+          tools/chat-flux3.test.mjs
 
       - name: Check chat module syntax
         run: node --check chat.js

@@ -440,11 +440,12 @@
                 </label>
               </div>
               <label class="chat-field" for="chatImageContentFilter">
-                <span>Content</span>
+                <span>Audience</span>
                 <select id="chatImageContentFilter">
+                  <option value="none" selected>No preset</option>
                   <option value="kid">Kid friendly</option>
                   <option value="teen">Teen</option>
-                  <option value="standard" selected>General</option>
+                  <option value="standard">General</option>
                   <option value="adult_ok">Adult 18+</option>
                 </select>
               </label>
@@ -638,6 +639,6 @@ Keep responses clear and useful. Lead with the answer, without narrating search 
     <input class="chat-file-input" id="chatImageUpload" type="file" accept="image/png,image/jpeg" />
     <input class="chat-file-input" id="chatImageMaskUpload" type="file" accept="image/png,image/jpeg" />
 
-    <script type="module" src="./chat.js?v=caller-3.0-h3-20261217"></script>
+    <script type="module" src="./chat.js?v=caller-3.0-audience-20261217"></script>
   </body>
 </html>

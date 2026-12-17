@@ -1,3 +1,17 @@
+## Optional image audience presets — 17 December 2026
+
+Image mode starts with **Audience** set to **No preset**. In FLUX 3, choosing
+an audience adds its guidance to the prompt. Clearing the choice removes it
+from the next request. Style, source preservation and FLUX 3 caption expansion
+remain available as before. MiniMax H3 still uses the exact draft with a
+checksum and hides unsupported options.
+
+Verified with `node --test --test-name-pattern='^(FLUX 3 discovery|FLUX 3 edits|FLUX 3 only adds audience|FLUX 3 keeps|MiniMax H3 keeps)' tools/chat-flux3.test.mjs`, `node --check chat.js`
+and `git diff --check`. Five focused tests passed. A separate dry run checked
+24 synthetic generation and edit requests through the browser and gateway
+builders on both submission paths. No paid images were generated. These checks
+verify the request text. The image model can still interpret details differently.
+
 ## MiniMax H3 Image support — 17 December 2026
 
 When the gateway advertises MiniMax H3-Image, Image mode sends the original

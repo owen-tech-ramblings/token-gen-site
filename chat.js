@@ -349,12 +349,14 @@ const IMAGE_STYLE_LABELS = {
   futuristic: "Futuristic",
 };
 const IMAGE_CONTENT_FILTER_PROMPTS = {
+  none: "",
   kid: "child-safe content, no adult themes, no graphic violence",
   teen: "teen-appropriate content, no explicit or graphic content",
   standard: "general audience content, no explicit or graphic content",
   adult_ok: "adult themes only if clearly requested, no illegal abusive or non-consensual sexual content",
 };
 const IMAGE_CONTENT_FILTER_LABELS = {
+  none: "No preset",
   kid: "Kid friendly",
   teen: "Teen",
   standard: "Standard",
@@ -725,7 +727,8 @@ function imageModeInstruction(sourceMode, settings) {
 function buildStyledImagePrompt(prompt, sourceMode = els.imageSourceMode.value, settings = imageSettings()) {
   if (isH3ImageModel()) return prompt;
   const style = IMAGE_STYLE_PROMPTS[settings.styleKey] || "";
-  const contentFilter = IMAGE_CONTENT_FILTER_PROMPTS[settings.contentFilterKey] || IMAGE_CONTENT_FILTER_PROMPTS.standard;
+  const contentFilter = Object.hasOwn(IMAGE_CONTENT_FILTER_PROMPTS, settings.contentFilterKey)
+    ? IMAGE_CONTENT_FILTER_PROMPTS[settings.contentFilterKey] : "";
   if (isFlux3ImageModel()) {
     // Canvas, quality and masking are graph inputs. Preserve the user's exact layout.
     const creativity = settings.creativity === 0.5 ? "" : settings.creativityPrompt;
@@ -4037,6 +4040,8 @@ function imageSettings() {
   const samples = Math.round(clampNumber(els.imageSamples.value, 1, 1, 4));
   const qualityKey = Object.hasOwn(IMAGE_QUALITY_SETTINGS, els.imageQuality.value) ? els.imageQuality.value : "ultra";
   const quality = IMAGE_QUALITY_SETTINGS[qualityKey];
+  const contentFilterKey = Object.hasOwn(IMAGE_CONTENT_FILTER_PROMPTS, els.imageContentFilter.value)
+    ? els.imageContentFilter.value : "none";
   const creativity = IMAGE_CREATIVITY_SETTINGS[els.imageCreativity.value] || IMAGE_CREATIVITY_SETTINGS["0.50"];
   const preservation = IMAGE_EDIT_PRESERVATION_SETTINGS[els.imageEditPreservation.value] || IMAGE_EDIT_PRESERVATION_SETTINGS.strict;
   const editStrength = clampNumber(els.imageEditStrength.value, preservation.strength, 0.05, 0.8);
@@ -4055,9 +4060,9 @@ function imageSettings() {
     creativityLabel: creativity.label,
     creativityPrompt: creativity.prompt,
     orientationLabel: IMAGE_ORIENTATION_LABELS[els.imageOrientation.value] || "Square",
-    contentFilterKey: els.imageContentFilter.value,
-    contentRating: els.imageContentFilter.value || "standard",
-    contentFilterLabel: IMAGE_CONTENT_FILTER_LABELS[els.imageContentFilter.value] || "Standard",
+    contentFilterKey,
+    contentRating: contentFilterKey === "none" ? undefined : contentFilterKey,
+    contentFilterLabel: IMAGE_CONTENT_FILTER_LABELS[contentFilterKey],
     preservationKey: els.imageEditPreservation.value,
     preservation: preservation.value,
     preservationLabel: preservation.label,
