@@ -39,6 +39,32 @@ test('FLUX 3 edits preserve original bytes, source aspect and masked output cont
   assert.equal(masked.mask_base64,'original mask PNG');assert.equal(masked.preserve_unmasked,true);
 });
 
+test('FLUX 3 only adds audience guidance when selected', async () => {
+  const c = harness();
+  const html = fs.readFileSync(new URL('../chat.html', import.meta.url), 'utf8');
+  const choices = html.match(/<select id="chatImageContentFilter">([^]*?)<\/select>/)[1];
+  const defaults = [...choices.matchAll(/<option value="([^"]+)" selected>/g)];
+  assert.equal(defaults.length, 1);
+  c.els.imageContentFilter.value = defaults[0][1];
+  await c.loadImageCapability();
+  const text = 'Paint a sign reading "OPEN  LATE".\nUse cobalt-blue lettering.';
+  const settings = {qualityKey:'ultra', styleKey:'none', creativity:0.5, preservation:'strict'};
+  const generate = key => c.buildImagePayload(text, {...settings, contentFilterKey:key}, 0).prompt;
+  const edit = async key => (await c.buildImageEditPayload(
+    text, {...settings, contentFilterKey:key}, 0, {bytes:'original PNG'}, 'edit'
+  )).prompt;
+  const precise = text + '\nApply every requested change. Keep everything else as in the reference.';
+  const initial = c.els.imageContentFilter.value;
+  assert.equal(generate(initial), text);
+  assert.equal(await edit(initial), precise);
+  assert.equal(generate(undefined), text);
+  assert.equal(await edit(''), precise);
+  assert.match(generate('standard'), /general audience content/);
+  assert.match(await edit('teen'), /teen-appropriate content/);
+  assert.equal(generate(initial), text);
+  assert.equal(await edit(initial), precise);
+});
+
 test('FLUX 3 keeps the requested layout and limits precise edits to the requested change', async () => {
   const c = harness();
   const text = 'Replace the headline with "OPEN  LATE".\nMove the sign to the left.';
