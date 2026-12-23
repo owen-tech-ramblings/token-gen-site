@@ -30,10 +30,10 @@ jobs:
         with:
           node-version: 24
 
-      - name: Check chat recovery, navigation guards and Markdown tables
+      - name: Check saved history, reply completion and interrupted reads
         run: >-
-          node --test --test-name-pattern='^(Signed chat recovers|Chat respects|Channel comparison renders|Table streaming respects|chat renders a disabled)'
-          tools/chat-recovery.test.mjs tools/chat-tables.test.mjs tools/chat-scanned-pdf-handoff.test.mjs
+          node --test --test-name-pattern='^(Saved history |Signed chat recovers|History stops waiting)'
+          tools/chat-history-replies.test.mjs tools/chat-recovery.test.mjs tools/chat-history-loading.test.mjs
 
       - name: Check chat module syntax
         run: node --check chat.js

@@ -1,3 +1,38 @@
+## Saved replies and conversation selection — 24 December 2026
+
+Chat verifies the selected conversation and its message count before replacing
+the view. Saved questions with no recorded answer have a visible note. Media
+and pending jobs stay distinct. An expired replay triggers a final signed
+history read. Reading an incomplete chat or leaving an unchanged one no longer
+saves over the missing reply. Exact matching IDs let a tab accept a newer
+saved answer and later turns when another writer finishes first.
+
+With both `chat_resume` and `chat_history_completion` advertised, a retained
+and acknowledged question and pending reply can be completed by Token Gen
+after the browser leaves. The signed stream includes the acknowledged
+conversation ID. Unsaved or unconfirmed turns omit this header. The browser
+continues saving successful responses and respects version conflicts.
+
+Against the PR 34 baseline, the history fixture saw three unintended writes
+and missed a newer reply. The same sequence now restores four turns with zero
+writes and zero generations. A separate intentional fixture send verifies a
+server completion race, including a later turn, citations and reload. A second
+send verifies that a stale version can append a matching follow-up. A retention
+conflict sends only the selected preference. No live chats were rewritten, regenerated or deleted. No original answer can
+be inferred from a question alone. A signed human browser was unavailable
+for an account-specific check at authoring time.
+
+Verified with `node --check chat.js`, `git diff --check`,
+`node --test --test-name-pattern='^(Saved history |Signed chat recovers|History stops waiting)' tools/chat-history-replies.test.mjs tools/chat-recovery.test.mjs tools/chat-history-loading.test.mjs`,
+`node --test --test-name-pattern='^(chat renders a disabled|Image delivery survives dropped reads on both routes)' tools/chat-scanned-pdf-handoff.test.mjs tools/chat-image-delivery.test.mjs`,
+`node tools/chat-history-replies.browser.cjs`, `node tools/chat-recovery.browser.cjs`
+and `node tools/chat-web-presentation.browser.cjs`. Chromium passed at 1365 and
+390 pixels. The baseline at `https://token-gen.owenonthenet.com/chat.html`
+was c2f9eb3. Checked `https://token-gen-api.owenonthenet.com/api/agent.json`
+and `https://token-gen-api.owenonthenet.com/api/web-search/health`. Verify the
+new discovery flag, protected asset digests and exact master CI on release.
+The independent dependency PR 29 remains outside this change.
+
 ## Recovering signed replies and displaying tables — 23 December 2026
 
 When the gateway advertises `capabilities.chat_resume`, signed chats submit
