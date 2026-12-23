@@ -63,8 +63,18 @@ async function verify(browser,options) {
       assert.equal(serverCopy.messages.at(-1).content,"");
       const delta={choices:[{delta:{content:"Stream answer"}}]};
       if (appendPhase) {
-        const final={choices:[{delta:{content:"Last answer"}}]};
-        return route.fulfill({contentType:"text/event-stream",body:"data: "+JSON.stringify(final)+"\n\ndata: [DONE]\n\n"});
+        // Here the browser writes first. The replacement uses a revised
+        // source list from the gateway, including the source it added.
+        const revised={...source,sources:[...source.sources,
+          {index:2,title:"Revised dates",url:"https://example.org/revised"}]};
+        const events=[
+          {type:"web_context",data:source},
+          {choices:[{delta:{content:"Superseded draft"}}]},
+          {type:"web_context_update",data:revised},
+          {type:"response_replacement",content:"Last answer"},
+        ];
+        const body=events.map(event=>"data: "+JSON.stringify(event)+"\n\n").join("")+"data: [DONE]\n\n";
+        return route.fulfill({contentType:"text/event-stream",body});
       }
       // Server finishes before the tab saves and a second client adds a turn.
       serverCopy.version=randomUUID();
@@ -186,11 +196,16 @@ async function verify(browser,options) {
   assert.deepEqual(writes,["PUT","PUT"]);
   assert.deepEqual(generations,["POST"]);
   assert.deepEqual(errors,[]);
+  const savedTurn = check => page.waitForResponse(response =>
+    response.url().endsWith("/conversations/"+bare.id) && response.request().method()==="PUT"
+    && response.ok() && check(response.request().postDataJSON()));
+  const savedPreference = savedTurn(body=>body.retention==="forever" && !body.messages);
   await page.locator("#chatHistoryRetention").evaluate(select=>{
     select.value="forever";
     select.dispatchEvent(new Event("change",{bubbles:true}));
   });
-  await page.waitForFunction(()=>document.querySelector("#chatPrivacyStatus").textContent.includes("until you delete"),null,{timeout:2000});
+  await savedPreference;
+  await page.waitForFunction(()=>document.querySelector("#chatHistoryStatus").textContent==="Saved");
   assert.equal(serverCopy.retention,"forever");
   assert.equal(serverCopy.messages.length,5);
   assert.deepEqual(writes,["PUT","PUT","PUT","PUT"]);
@@ -200,10 +215,21 @@ async function verify(browser,options) {
   appendPhase=true;
   await page.locator('[data-chat-mode="chat"]').click();
   await page.locator("#chatInput").fill("Another follow-up");
+  const savedReplacement = savedTurn(body=>body.messages?.at(-1).content==="Last answer");
   await page.locator("#chatSend").click();
+  await savedReplacement;
   await page.getByText("Last answer",{exact:true}).waitFor();
   await page.waitForFunction(()=>document.querySelector("#chatHistoryStatus").textContent==="Saved");
   assert.equal(serverCopy.messages.at(-1).content,"Last answer");
+  assert.deepEqual(serverCopy.messages.at(-1).web_context.sources.map(item=>item.url),
+    ["https://example.org/calendar","https://example.org/revised"]);
+  await page.reload();
+  await open(bare);
+  assert.equal(await page.getByText("Last answer",{exact:true}).count(),1);
+  assert.equal(await page.getByText("Superseded draft",{exact:true}).count(),0);
+  for(const path of ["verified","calendar","revised"]) {
+    assert.equal(await page.locator('#chatThread a[href="https://example.org/'+path+'"]').count(),1);
+  }
   assert.equal(serverCopy.retention,"forever");
   assert.deepEqual(writes,Array(7).fill("PUT"));
   assert.deepEqual(generations,["POST","POST"]);

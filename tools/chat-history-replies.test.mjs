@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { checkConversation, hasHistoryGap, pendingReplyId, reconcileReply, savedReplyTarget, historyConflictPatch } from "../chat-history-replies.mjs";
+import { streamWebContext, webContextForHistory } from "../chat-context-options.mjs";
 import { requestChatStream } from "../chat-transport-options.mjs";
 import bridge from "../cloudflare/private-api-bridge/worker.js";
 
@@ -59,7 +60,13 @@ test("Saved history binds a signed submission only to the acknowledged retained 
 
 test("Saved history reconciles one pending answer while preserving the authoritative turns and metadata",()=>{
   const {question,pending,record}=fixture();
-  const local=[question,{...pending,content:"Reply",web_context:{sources:[{title:"Calendar"}]}}];
+  const original={sources:[{title:"Calendar"}]};
+  const updated={sources:[...original.sources,{title:"Revised dates"}]};
+  assert.equal(streamWebContext({type:"web_context",data:original}),original);
+  assert.equal(streamWebContext({type:"progress",data:original}),null);
+  const sources=webContextForHistory(streamWebContext({type:"web_context_update",data:updated}));
+  assert.deepEqual(sources.sources.map(item=>item.title),["Calendar","Revised dates"]);
+  const local=[question,{...pending,content:"Reply",web_context:sources}];
   const later=[{role:"user",id:randomUUID(),content:"Next"},{role:"assistant",id:randomUUID(),content:"Second reply"}];
   record.messages[1]={...pending,project_context:{project_name:"Schedule"},artifacts:[{artifact_id:randomUUID()}]};
   record.messages.push(...later);

@@ -75,9 +75,10 @@ import {
   reconcileBackgroundJobList,
   reasoningCapacity,
   webContextSources,
+  streamWebContext,
   webContextForHistory,
   withOptionalGenerationLimit,
-} from "./chat-context-options.mjs?v=token-chat-follow-up-context-20261013-1";
+} from "./chat-context-options.mjs?v=chat-sources-20261224";
 
 const API_BASE = "https://token-gen-api.owenonthenet.com";
 
@@ -4313,7 +4314,7 @@ async function sendMessage(content, route = routeRequest(), resumeIndex = null) 
           setStatus("A malformed model response was repaired locally.", "busy");
           continue;
         }
-        const webContext = chunk.web_context || chunk.webContext || (chunk.type === "web_context" ? chunk.data : null);
+        const webContext = streamWebContext(chunk);
         if (webContext) {
           attachWebContext(assistantIndex, webContext);
           setStatus("Writing the answer...", "busy");

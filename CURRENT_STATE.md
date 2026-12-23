@@ -1,3 +1,27 @@
+## Revised answers and saved citations — 24 December 2026
+
+The signed gateway can send a full replacement source list before revising a
+research answer. The browser now accepts both `web_context` and
+`web_context_update`. This keeps the final sources with the answer even if
+the browser saves it first. No historical record was edited or regenerated.
+
+On 2fa4621, a synthetic browser-first save missed the second source. The
+updated history check reopens the seven-message chat after a reload and
+verifies both final sources, the previous reply's citation, the revised
+answer once and no draft. It waits for the matching preference and answer
+writes before checking them. Phone-width and desktop Chromium passed with
+two intentional fixture sends and no sends on navigation. The earlier
+server-first path passed in the same test.
+
+Verified with `node tools/chat-history-replies.browser.cjs`,
+`node --test --test-name-pattern='^(Saved history |Signed chat recovers|History stops waiting)' tools/chat-history-replies.test.mjs tools/chat-recovery.test.mjs tools/chat-history-loading.test.mjs`,
+`node --check chat.js` and `git diff --check`. Gateway discovery at
+https://token-gen-api.owenonthenet.com/api/agent.json advertised both
+resume and saved completion. The site and gateway had passed their protected
+release checks at 2fa4621 and 8ba7080. A signed human session was unavailable
+to determine which original answers or sources survive in private history.
+A source never recorded cannot be inferred from the question.
+
 ## Saved replies and conversation selection — 24 December 2026
 
 Chat verifies the selected conversation and its message count before replacing
