@@ -412,7 +412,7 @@ test("chat renders a disabled real scanned-PDF project action and New Chat clear
   const saveStart = source.indexOf("async function saveConversation");
   const saveEnd = source.indexOf("function scheduleConversationSave", saveStart);
   const save = source.slice(saveStart, saveEnd);
-  assert.match(save, /async function saveConversation\(expectedAction = captureHistoryViewAction\(historyState\)\)/);
+  assert.match(save, /async function saveConversation\(expectedAction = captureHistoryViewAction\(historyState\), signal = AbortSignal\.timeout\(20_000\)\)/);
   assert.match(save, /applySavedConversationResult\(historyState, expectedAction,/);
   assert.match(save, /historyState\.saveQueued = expectedAction/);
   assert.match(source, /saveConversation\(action\)/);

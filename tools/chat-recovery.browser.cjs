@@ -19,7 +19,7 @@ async function verify(browser, options) {
   const page = await browser.newPage(options);
   page.setDefaultTimeout(10000);
   const errors = [], posts = [], reads = [];
-  let saved, version = 0, blocked = false, cancellations = 0;
+  let saved, version = 0, blocked = false, cancellations = 0, stalledSave = false;
   const conversationId = "9df783db-3a7e-4ee7-be08-27daaaff0b87";
   page.on("pageerror", error => errors.push(error.message));
   await page.route("**/*", async route => {
@@ -52,8 +52,10 @@ async function verify(browser, options) {
       assert.equal(pathname, "/api/private/projects/chat/stream");
       assert.equal(h["x-token-gen-resume"], "1");
       assert.equal(h["idempotency-key"],id);
-      assert.equal(saved.messages.at(-1).id, "reply-"+id);
-      assert.equal(saved.messages.at(-1).content, "");
+      if (!stalledSave) {
+        assert.equal(saved.messages.at(-1).id, "reply-"+id);
+        assert.equal(saved.messages.at(-1).content, "");
+      }
       posts.push(id);
       return route.fulfill({contentType:"text/event-stream",body:completed});
     }
@@ -152,6 +154,31 @@ async function verify(browser, options) {
   await page.getByText("Reply stopped.", {exact:true}).waitFor();
   assert.equal(cancellations,1);
   assert.equal(posts.length,6);
+  await page.waitForFunction(()=>document.querySelector("#chatHistoryStatus").textContent==="Saved");
+  // A hanging save must not prevent the chat POST or cause a second write
+  // after a lost acknowledgement. Exercise both headers and response body.
+  stalledSave = true;
+  await page.locator('[data-chat-mode="chat"]').click();
+  await page.evaluate(body=>{
+    window.normal=true;
+    window.stalledWrites=0;
+    const real = window.fetch, timeout = AbortSignal.timeout.bind(AbortSignal);
+    AbortSignal.timeout = ms => timeout(ms <= 8000 ? 60 : ms);
+    window.fetch = async (url, options) => {
+      if (!String(url).includes("/conversations") || options?.method !== "PUT") return real(url,options);
+      window.stalledWrites++;
+      const stall = () => new Promise((_, reject)=>options.signal?.addEventListener("abort",()=>reject(options.signal.reason)));
+      return body ? {status:200,ok:true,text:stall} : stall();
+    };
+  },!!options.isMobile);
+  await turn("History write is stalled");
+  await page.locator(".chat-table-scroll").nth(5).waitFor({timeout:3000});
+  await page.waitForFunction(()=>!document.querySelector("#chatInput").disabled);
+  assert.equal(await page.locator("#chatHistoryStatus").textContent(),"Save unavailable");
+  assert.equal(await page.locator("[data-history-retry]").count(),1);
+  assert.equal(await page.evaluate(()=>window.stalledWrites),1);
+  assert.equal(posts.length,7);
+  assert.equal(new Set(posts).size,7);
   assert.deepEqual(errors,[]);
   assert.equal(await page.getByText(/Request failed|Load failed|partial/).count(),0);
   console.log(options.viewport.width,"passed",posts.length,"submissions",reads.length,"signed reads. Table and page widths",sizes);

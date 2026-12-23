@@ -2602,11 +2602,15 @@ function historyMessagesArePrefix(remoteMessages, localMessages) {
   });
 }
 
-async function saveConversation(expectedAction = captureHistoryViewAction(historyState)) {
+async function saveConversation(expectedAction = captureHistoryViewAction(historyState), signal = AbortSignal.timeout(20_000)) {
   const actionIsCurrent = () => historyViewActionIsCurrent(historyState, expectedAction);
   if (!actionIsCurrent() || !historyState.available || historyState.currentRetention === "none") return false;
   const storedMessages = storedHistoryMessages();
   if (!storedMessages.some((message) => message.role === "user")) return false;
+  if (signal.aborted) {
+    setHistoryStatus("Save unavailable", "bad", "The previous save is still pending. Keep this tab open for your reply.");
+    return false;
+  }
   if (historyState.saving) {
     historyState.saveQueued = expectedAction;
     return false;
@@ -2624,11 +2628,13 @@ async function saveConversation(expectedAction = captureHistoryViewAction(histor
     project_id: activeProject?.id || null,
     project_name: activeProject?.name || null,
   };
+  // A single deadline covers headers, body and any conflict reconciliation.
+  const request = (path, options) => historyRequest(path, { ...options, signal });
   try {
     let result;
     if (currentId) {
       try {
-        result = await historyRequest(`/${encodeURIComponent(currentId)}`, {
+        result = await request(`/${encodeURIComponent(currentId)}`, {
           method: "PUT",
           headers: { "if-match": currentVersion },
           body: JSON.stringify(body),
@@ -2636,7 +2642,7 @@ async function saveConversation(expectedAction = captureHistoryViewAction(histor
         if (!actionIsCurrent()) return false;
       } catch (error) {
         if (error.status !== 409) throw error;
-        const latest = await historyRequest(`/${encodeURIComponent(currentId)}`);
+        const latest = await request(`/${encodeURIComponent(currentId)}`);
         if (!actionIsCurrent()) return false;
         const remoteConversation = latest.json.conversation;
         const last = storedMessages.at(-1);
@@ -2648,7 +2654,7 @@ async function saveConversation(expectedAction = captureHistoryViewAction(histor
           setHistoryStatus("Reply already saved", "good", "Reopen this chat to see the saved reply.");
           return false;
         } else if (historyMessagesArePrefix(remoteConversation?.messages, storedMessages)) {
-          result = await historyRequest(`/${encodeURIComponent(currentId)}`, {
+          result = await request(`/${encodeURIComponent(currentId)}`, {
             method: "PUT",
             headers: { "if-match": latest.etag || remoteConversation.version },
             body: JSON.stringify(body),
@@ -2656,12 +2662,12 @@ async function saveConversation(expectedAction = captureHistoryViewAction(histor
           if (!actionIsCurrent()) return false;
         } else {
           body.title = `${body.title.slice(0, 106)} (continued)`;
-          result = await historyRequest("", { method: "POST", body: JSON.stringify(body) });
+          result = await request("", { method: "POST", body: JSON.stringify(body) });
           if (!actionIsCurrent()) return false;
         }
       }
     } else {
-      result = await historyRequest("", { method: "POST", body: JSON.stringify(body) });
+      result = await request("", { method: "POST", body: JSON.stringify(body) });
       if (!actionIsCurrent()) return false;
     }
     const conversation = result.json.conversation;
@@ -2679,7 +2685,7 @@ async function saveConversation(expectedAction = captureHistoryViewAction(histor
     return true;
   } catch (error) {
     if (!actionIsCurrent()) return false;
-    if (error.status === 401 || error.status === 403 || error.status === 0) historyState.available = false;
+    if (signal.aborted || error.status === 401 || error.status === 403 || error.status === 0) historyState.available = false;
     const rejected = error.status === 400 || error.status === 413;
     setHistoryStatus(
       rejected ? "Not saved" : "Save unavailable",
@@ -2722,8 +2728,8 @@ async function saveHistoryPreference(retention) {
   }
 }
 
-async function waitForConversationSave() {
-  while (historyState.saving) {
+async function waitForConversationSave(signal) {
+  while (historyState.saving && !signal?.aborted) {
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
 }
@@ -4020,9 +4026,12 @@ async function sendMessage(content, route = routeRequest(), resumeIndex = null) 
       if ((mayCreateArtifacts || recoverable) && retention !== "none") {
         clearTimeout(historyState.saveTimer);
         historyState.saveTimer = null;
-        await waitForConversationSave();
+        // A slow history store must not strand a healthy chat. Do not
+        // repeat an uncertain write if its acknowledgement never arrives.
+        const saveDeadline = AbortSignal.timeout(8_000);
+        await waitForConversationSave(saveDeadline);
         if (!sendViewIsCurrent()) return;
-        const saved = await saveConversation(sendViewAction);
+        const saved = await saveConversation(sendViewAction, saveDeadline);
         if (!sendViewIsCurrent()) return;
         if (saved && mayCreateArtifacts) {
           payload.artifact_context.conversation_id = historyState.currentId;

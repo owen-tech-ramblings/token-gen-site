@@ -5,6 +5,8 @@ once with a stable request ID. A dropped connection, incomplete stream or
 stalled reader after returning to the page triggers a read of the same job.
 The reply replaces its placeholder. Stop cancels the job and changing chats
 detaches the reader. A saved chat can recover an unfinished answer on reopen.
+History has up to eight seconds to save the pending turn before submission.
+A timed-out write leaves the answer in the tab and offers history retry.
 The tab remembers only the saved conversation ID. Unsaved chats cannot be
 restored after a reload. Gateway replay is held in memory for up to 30 minutes
 after completion and can be lost on restart. Recovery never resubmits a prompt.
@@ -18,7 +20,7 @@ Verified locally with `node --check chat.js`, `git diff --check`,
 `node --test --test-name-pattern='^(Image delivery survives dropped reads on both routes|Auto and project streams share signed transport|History stops waiting)' tools/chat-image-delivery.test.mjs tools/chat-transport-options.test.mjs tools/chat-history-loading.test.mjs`,
 `node tools/chat-recovery.browser.cjs` and `node tools/chat-web-presentation.browser.cjs`.
 Chromium at 1365 and 390 pixels passed interrupted, stalled and completed streams,
-reopening, Stop and table checks. The phone test simulates suspension and uses
+reopening, Stop, stalled history writes and table checks. The phone test simulates suspension and uses
 the iPhone 13 profile. Physical iPhone Safari remains unverified.
 
 Checked the baseline at `https://token-gen.owenonthenet.com/chat.html`,
