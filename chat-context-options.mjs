@@ -47,6 +47,13 @@ export function withOptionalGenerationLimit(payload, value, contextWindow) {
     : { ...payload };
 }
 
+// A revised answer can cite a replacement source list. The update carries
+// the complete context, just like the initial event.
+export function streamWebContext(chunk) {
+  const event = chunk.type === "web_context" || chunk.type === "web_context_update";
+  return chunk.web_context || chunk.webContext || (event ? chunk.data : null);
+}
+
 export function webContextSources(context) {
   return Array.isArray(context?.sources) ? context.sources : [];
 }
