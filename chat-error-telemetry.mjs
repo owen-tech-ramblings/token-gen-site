@@ -19,7 +19,7 @@ export function classifyChatClientError(error, httpStatus = null) {
   const lower = message.toLowerCase();
   if (name === "AbortError" || lower.includes("aborted")) return "request_aborted";
   if (lower.includes("cloudflare access identity")) return "access_identity_unavailable";
-  if (lower.includes("failed to fetch") || lower.includes("network down")) return "network_fetch_failed";
+  if (lower.includes("failed to fetch") || lower.includes("network down") || lower === "load failed") return "network_fetch_failed";
   if (lower.includes("reasoned but did not return")) return "missing_final_answer";
   if (lower.includes("empty response")) return "empty_response";
   if (lower.includes("could not repair")) return "repair_failed";

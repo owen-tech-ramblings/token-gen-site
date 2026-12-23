@@ -3,7 +3,7 @@ import { downloadVerifiedArtifact } from "./chat-three-d.mjs?v=caller-3.0";
 import { mediaResult, privateResultUrl, resultFile } from "./chat-media-results.mjs?v=caller-3.0";
 import { sourceReadingLabel, publicWebNotices, webSearchStatus } from "./chat-web-presentation.mjs?v=20261012-1";
 import { normalizeWebRouteOptions } from "./chat-web-options.mjs";
-import { requestChatStream } from "./chat-transport-options.mjs?v=caller-3.0";
+import { requestChatStream, deliverChatReply, UnconfirmedReply } from "./chat-transport-options.mjs?v=resume-20261223";
 import {
   mergeAgentActivity,
   resolveAgentContract,
@@ -13,7 +13,7 @@ import {
   buildChatClientErrorEvent,
   createChatRequestId,
   reportChatClientError,
-} from "./chat-error-telemetry.mjs?v=caller-3.0";
+} from "./chat-error-telemetry.mjs?v=resume-20261223";
 import {
   DEFAULT_PROJECT_VIDEO_CONTRACT,
   formatVideoBytes,
@@ -254,6 +254,8 @@ let imageEditorState = {
 let activeImageAbortController = null;
 let mammothLoader = null;
 let chatReady = false;
+let chatResumeSupported = false;
+let activeChat = null;
 let chatUserIdPromise = null;
 let historyState = {
   available: false,
@@ -612,9 +614,10 @@ function setRailOpen(open) {
 }
 
 function syncSendButtonState() {
-  if (isImageGenerationRunning()) {
-    els.send.title = "Stop image generation";
-    els.send.setAttribute("aria-label", "Stop image generation");
+  if (activeChat?.requestId || isImageGenerationRunning()) {
+    const label = activeChat ? "Stop reply" : "Stop image generation";
+    els.send.title = label;
+    els.send.setAttribute("aria-label", label);
     els.send.classList.add("chat-stop-button");
     return;
   }
@@ -624,8 +627,13 @@ function syncSendButtonState() {
 }
 
 function updateSendState() {
-  syncImageSizeControls();
   syncSendButtonState();
+  if (activeChat) {
+    els.send.disabled = !activeChat.requestId || activeChat.stopping;
+    els.input.disabled = true;
+    return;
+  }
+  syncImageSizeControls();
   if (isImageGenerationRunning()) {
     els.send.disabled = false;
     return;
@@ -2383,7 +2391,10 @@ function storedHistoryMessages() {
     const item = {
       id: message.id,
       role: message.role,
-      content: String(message.content || ""),
+      // Never save a fragment as a finished answer. An empty reply with
+      // its stable ID is a recoverable placeholder after a page reload.
+      content: message.id.startsWith("reply-") && (message.awaitingReply || message.retryReply)
+        ? "" : String(message.content || ""),
       created_at: message.createdAt,
     };
     const reasoningContent = assistantReasoningContent(message);
@@ -2541,18 +2552,65 @@ async function loadConversationHistory() {
   }
 }
 
-function historyMessagesArePrefix(remoteMessages, localMessages) {
-  if (!Array.isArray(remoteMessages) || remoteMessages.length > localMessages.length) return false;
-  return remoteMessages.every((message, index) => (
-    message.role === localMessages[index]?.role && message.content === localMessages[index]?.content
-  ));
+// The encrypted conversation owns the placeholder. Session storage contains
+// only the saved conversation ID for returning to this tab after an OS reload.
+const PENDING_CHAT_KEY = "tg.pendingChat.v1";
+
+function rememberPendingChat(id) {
+  try {
+    if (id) sessionStorage.setItem(PENDING_CHAT_KEY, id);
+    else sessionStorage.removeItem(PENDING_CHAT_KEY);
+  } catch { /* Recent can still reopen a conversation without session storage. */ }
 }
 
-async function saveConversation(expectedAction = captureHistoryViewAction(historyState)) {
+function reopenPendingChat() {
+  let id;
+  try { id = sessionStorage.getItem(PENDING_CHAT_KEY); } catch { return; }
+  if (!id || historyState.viewGeneration || currentMessages().length || els.input.value || activeChat) return;
+  if (historyState.conversations.some(chat => chat.id === id)) void openStoredConversation(id);
+}
+
+function pendingReplyId(message) {
+  if (message?.savedArtifacts?.length || message?.artifacts?.length) return null;
+  return message?.role === "assistant" && (!message.content || message.retryReply)
+    ? /^reply-([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/i.exec(message.id)?.[1]
+    : undefined;
+}
+
+function detachChatReader() {
+  rememberPendingChat(null);
+  if (!activeChat) return;
+  const partial = messages[activeChat.assistantIndex];
+  if (partial && activeChat.requestId) {
+    partial.awaitingReply = false;
+    partial.retryReply = "Check for the original reply.";
+    partial.excludeFromContext = true;
+    renderMessages(false);
+  }
+  activeChat.controller.abort();
+  activeChat = null;
+  els.input.disabled = !chatReady && getMode() !== "image";
+  updateSendState();
+}
+
+function historyMessagesArePrefix(remoteMessages, localMessages) {
+  if (!Array.isArray(remoteMessages) || remoteMessages.length > localMessages.length) return false;
+  return remoteMessages.every((message, index) => {
+    const local = localMessages[index];
+    if (message.role !== local?.role) return false;
+    return pendingReplyId(message) ? message.id === local.id : message.content === local.content;
+  });
+}
+
+async function saveConversation(expectedAction = captureHistoryViewAction(historyState), signal = AbortSignal.timeout(20_000)) {
   const actionIsCurrent = () => historyViewActionIsCurrent(historyState, expectedAction);
   if (!actionIsCurrent() || !historyState.available || historyState.currentRetention === "none") return false;
   const storedMessages = storedHistoryMessages();
   if (!storedMessages.some((message) => message.role === "user")) return false;
+  if (signal.aborted) {
+    setHistoryStatus("Save unavailable", "bad", "The previous save is still pending. Keep this tab open for your reply.");
+    return false;
+  }
   if (historyState.saving) {
     historyState.saveQueued = expectedAction;
     return false;
@@ -2570,11 +2628,13 @@ async function saveConversation(expectedAction = captureHistoryViewAction(histor
     project_id: activeProject?.id || null,
     project_name: activeProject?.name || null,
   };
+  // A single deadline covers headers, body and any conflict reconciliation.
+  const request = (path, options) => historyRequest(path, { ...options, signal });
   try {
     let result;
     if (currentId) {
       try {
-        result = await historyRequest(`/${encodeURIComponent(currentId)}`, {
+        result = await request(`/${encodeURIComponent(currentId)}`, {
           method: "PUT",
           headers: { "if-match": currentVersion },
           body: JSON.stringify(body),
@@ -2582,11 +2642,19 @@ async function saveConversation(expectedAction = captureHistoryViewAction(histor
         if (!actionIsCurrent()) return false;
       } catch (error) {
         if (error.status !== 409) throw error;
-        const latest = await historyRequest(`/${encodeURIComponent(currentId)}`);
+        const latest = await request(`/${encodeURIComponent(currentId)}`);
         if (!actionIsCurrent()) return false;
         const remoteConversation = latest.json.conversation;
-        if (historyMessagesArePrefix(remoteConversation?.messages, storedMessages)) {
-          result = await historyRequest(`/${encodeURIComponent(currentId)}`, {
+        const last = storedMessages.at(-1);
+        const storedReply = remoteConversation?.messages?.find(item => item.id === last?.id);
+        if (last?.id?.startsWith("reply-") && storedReply?.content &&
+            pendingReplyId(last)) {
+          // Another tab already saved this answer. Do not overwrite it or
+          // fork a second conversation after an ambiguous save.
+          setHistoryStatus("Reply already saved", "good", "Reopen this chat to see the saved reply.");
+          return false;
+        } else if (historyMessagesArePrefix(remoteConversation?.messages, storedMessages)) {
+          result = await request(`/${encodeURIComponent(currentId)}`, {
             method: "PUT",
             headers: { "if-match": latest.etag || remoteConversation.version },
             body: JSON.stringify(body),
@@ -2594,12 +2662,12 @@ async function saveConversation(expectedAction = captureHistoryViewAction(histor
           if (!actionIsCurrent()) return false;
         } else {
           body.title = `${body.title.slice(0, 106)} (continued)`;
-          result = await historyRequest("", { method: "POST", body: JSON.stringify(body) });
+          result = await request("", { method: "POST", body: JSON.stringify(body) });
           if (!actionIsCurrent()) return false;
         }
       }
     } else {
-      result = await historyRequest("", { method: "POST", body: JSON.stringify(body) });
+      result = await request("", { method: "POST", body: JSON.stringify(body) });
       if (!actionIsCurrent()) return false;
     }
     const conversation = result.json.conversation;
@@ -2608,13 +2676,16 @@ async function saveConversation(expectedAction = captureHistoryViewAction(histor
     if (!saved.applied) return false;
     Object.assign(historyState, saved.state);
     upsertHistorySummary(conversation);
+    if (historyState.currentRetention !== "none") {
+      rememberPendingChat(activeChat && pendingReplyId(storedMessages.at(-1)) ? conversation.id : null);
+    }
     setHistoryStatus("Saved", "good", retention === "forever"
       ? "This chat is encrypted and kept until you delete it."
       : "This chat is encrypted and kept for 30 days after its latest update.");
     return true;
   } catch (error) {
     if (!actionIsCurrent()) return false;
-    if (error.status === 401 || error.status === 403 || error.status === 0) historyState.available = false;
+    if (signal.aborted || error.status === 401 || error.status === 403 || error.status === 0) historyState.available = false;
     const rejected = error.status === 400 || error.status === 413;
     setHistoryStatus(
       rejected ? "Not saved" : "Save unavailable",
@@ -2657,8 +2728,8 @@ async function saveHistoryPreference(retention) {
   }
 }
 
-async function waitForConversationSave() {
-  while (historyState.saving) {
+async function waitForConversationSave(signal) {
+  while (historyState.saving && !signal?.aborted) {
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
 }
@@ -2683,6 +2754,7 @@ async function openStoredConversation(id) {
     setRailOpen(false);
     return;
   }
+  detachChatReader();
   const openingAction = beginHistoryViewAction(historyState);
   Object.assign(historyState, openingAction.state);
   const conversationAction = openingAction.action;
@@ -2718,8 +2790,20 @@ async function openStoredConversation(id) {
     setHistoryStatus("Saved", "good", "This saved chat is private to your signed-in account.");
     setStatus(`Opened ${conversation.title || "saved chat"}`, "good");
     updateSendState();
-    void resumeImageDelivery();
-    els.input.focus();
+    for (const message of messages.slice(0, -1)) {
+      if (pendingReplyId(message)) {
+        message.retryReply = "This reply was interrupted.";
+        message.excludeFromContext = true;
+      }
+    }
+    if (pendingReplyId(messages.at(-1))) {
+      rememberPendingChat(conversation.id);
+      void sendMessage("", {}, messages.length - 1);
+    } else {
+      if (messages.some(message => message.retryReply)) renderMessages(false);
+      void resumeImageDelivery();
+      els.input.focus();
+    }
   } catch (error) {
     if (historyViewActionIsCurrent(historyState, conversationAction)) setHistoryStatus("Could not open chat", "bad", error.message);
   }
@@ -2732,6 +2816,7 @@ async function deleteStoredConversation(id, ask = true) {
     await historyRequest(`/${encodeURIComponent(id)}`, { method: "DELETE" });
     historyState.conversations = historyState.conversations.filter((item) => item.id !== id);
     if (historyState.currentId === id) {
+      rememberPendingChat(null);
       historyState.currentId = null;
       historyState.currentVersion = null;
       historyState.currentRetention = "none";
@@ -2976,6 +3061,86 @@ function renderInlineMarkdown(value) {
     .replace(/`([^`\n]+)`/g, "<code>$1</code>");
 }
 
+// Split only structural pipes. Keep literal pipes and code spans inside cells.
+function tableCells(line) {
+  if (!line.includes("|")) return [];
+  const cells = [];
+  let cell = "";
+  let ticks = 0;
+  for (let i = 0; i < line.length; i++) {
+    const char = line[i];
+    if (char === "\\" && (line[i + 1] === "|" || line[i + 1] === "\\")) {
+      cell += line[++i];
+    } else if (char === "`") {
+      let count = 1;
+      while (line[i + count] === char) count++;
+      if (!ticks || count === ticks) ticks = ticks ? 0 : count;
+      cell += char.repeat(count);
+      i += count - 1;
+    } else if (!ticks && char === "|") {
+      cells.push(cell.trim());
+      cell = "";
+    } else {
+      cell += char;
+    }
+  }
+  if (cells.length === 0) return [];
+  if (cell.trim()) cells.push(cell.trim());
+  if (line.startsWith("|")) cells.shift();
+  return cells;
+}
+
+function renderTable(lines, start) {
+  const first = lines[start].trim();
+  if (!first.includes("|")) return null;
+  let headers = tableCells(first);
+  let separators = tableCells((lines[start + 1] || "").trim());
+  let next = start + 2;
+  const rows = [];
+  const valid = () => headers.length > 0 && headers.length === separators.length
+    && separators.every(cell => /^:?-+:?$/.test(cell));
+
+  if (!valid()) {
+    // Collapsed newlines leave two facing outer pipes. Require the same
+    // boundary and width for every row, plus a complete separator row.
+    if (!first.startsWith("|") || !first.endsWith("|")) return null;
+    const cells = headers;
+    const width = cells.indexOf("");
+    if (width < 2) return null;
+    headers = cells.slice(0, width);
+    separators = cells.slice(width + 1, 2 * width + 1);
+    if (!valid()) return null;
+    for (let pos = 2 * width + 1; pos < cells.length; pos += width + 1) {
+      if (cells[pos] !== "" || pos + width >= cells.length) return null;
+      rows.push(cells.slice(pos + 1, pos + 1 + width));
+    }
+    if (!rows.length) return null;
+    next = start + 1;
+  }
+  while (next < lines.length) {
+    const cells = tableCells(lines[next].trim());
+    if (cells.length !== headers.length) break;
+    rows.push(cells);
+    next++;
+  }
+
+  const alignment = separators.map(cell => {
+    if (cell.endsWith(":")) return cell.startsWith(":") ? "center" : "right";
+    return "";
+  });
+  const row = (cells, tag) => "<tr>" + cells.map((value, index) => {
+    const scope = tag === "th" ? ' scope="col"' : "";
+    const align = alignment[index] ? ' class="align-' + alignment[index] + '"' : "";
+    return "<" + tag + scope + align + ">" + renderInlineMarkdown(value) + "</" + tag + ">";
+  }).join("") + "</tr>";
+  return {
+    next,
+    html: '<div class="chat-table-scroll" role="region" aria-label="Response table" tabindex="0">'
+      + "<table><thead>" + row(headers, "th") + "</thead><tbody>"
+      + rows.map(cells => row(cells, "td")).join("") + "</tbody></table></div>",
+  };
+}
+
 function renderProseMarkdown(value) {
   const lines = String(value || "").split("\n");
   const output = [];
@@ -2993,12 +3158,21 @@ function renderProseMarkdown(value) {
     paragraph = [];
   };
 
-  lines.forEach((line) => {
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index];
     const trimmed = line.trim();
     if (!trimmed) {
       closeParagraph();
       closeList();
-      return;
+      continue;
+    }
+    const table = renderTable(lines, index);
+    if (table) {
+      closeParagraph();
+      closeList();
+      output.push(table.html);
+      index = table.next - 1;
+      continue;
     }
     const heading = trimmed.match(/^(#{1,3})\s+(.+)$/);
     if (heading) {
@@ -3006,7 +3180,7 @@ function renderProseMarkdown(value) {
       closeList();
       const level = heading[1].length + 1;
       output.push(`<h${level}>${renderInlineMarkdown(heading[2])}</h${level}>`);
-      return;
+      continue;
     }
     const unordered = trimmed.match(/^[-*]\s+(.+)$/);
     const ordered = trimmed.match(/^\d+[.)]\s+(.+)$/);
@@ -3019,17 +3193,17 @@ function renderProseMarkdown(value) {
         output.push(`<${listType}>`);
       }
       output.push(`<li>${renderInlineMarkdown((unordered || ordered)[1])}</li>`);
-      return;
+      continue;
     }
     if (trimmed.startsWith("> ")) {
       closeParagraph();
       closeList();
       output.push(`<blockquote>${renderInlineMarkdown(trimmed.slice(2))}</blockquote>`);
-      return;
+      continue;
     }
     closeList();
     paragraph.push(trimmed);
-  });
+  }
 
   closeParagraph();
   closeList();
@@ -3039,19 +3213,19 @@ function renderProseMarkdown(value) {
 function renderMarkdown(value) {
   const text = String(value || "");
   const output = [];
-  const fence = /```([^\n]*)\n?([\s\S]*?)```/g;
+  const fence = /(`{3,}|~{3,})([^\n]*)\n?([\s\S]*?)(?:\1|$)/g;
   let cursor = 0;
   let match;
   while ((match = fence.exec(text))) {
     output.push(renderProseMarkdown(text.slice(cursor, match.index)));
-    const language = match[1].trim() || "code";
+    const language = match[2].trim() || "code";
     output.push(`
       <div class="chat-code-block">
         <div class="chat-code-head">
           <span>${escapeHtml(language)}</span>
           <button class="chat-code-copy" type="button" data-code-copy>Copy</button>
         </div>
-        <pre><code>${escapeHtml(match[2].replace(/\n$/, ""))}</code></pre>
+        <pre><code>${escapeHtml(match[3].replace(/\n$/, ""))}</code></pre>
       </div>
     `);
     cursor = fence.lastIndex;
@@ -3233,6 +3407,8 @@ function renderMessages(pending = false) {
           ${renderWebContext(message.webContext)}
           ${renderImageOutputs(message)}
           <div class="chat-content">${message.awaitingReply && !message.content ? progress : content}</div>
+          ${message.retryReply ? `<p>${escapeHtml(message.retryReply)}</p>
+            <button type="button" class="chat-secondary-button" data-check-reply="${originalIndex}">Check for reply</button>` : ""}
           ${message.role === "assistant" && message.content ? `
             <div class="chat-message-actions">
               <button class="chat-message-copy" type="button" data-message-copy="${originalIndex}" title="Copy response" aria-label="Copy response">
@@ -3457,11 +3633,6 @@ async function chatPayloadMessage(message, includeReasoning) {
   return { role: message.role, content };
 }
 
-function attachProjectContext(index, context) {
-  messages[index].projectContext = context;
-  renderMessages(false);
-}
-
 async function retrieveActiveProjectContext(query, projectScope) {
   const project = projectScope?.project;
   if (!project || !projectScopeIsCurrent(projectState, historyState.viewGeneration, projectScope)) return null;
@@ -3561,6 +3732,7 @@ async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 6000) {
 async function loadProjectVideoCapability() {
   try {
     const { res, json } = await fetchJsonWithTimeout(`${API_BASE}/api/agent.json`, { cache: "no-store" });
+    chatResumeSupported = res.ok && json.capabilities?.chat_resume === true;
     agentModeContract = resolveAgentContract(res.ok ? json : {});
     projectVideoContract = res.ok
       ? resolveProjectVideoContract(json)
@@ -3614,7 +3786,7 @@ async function loadModels() {
   els.model.innerHTML = '<option value="">Automatic</option>' + models.map((model) => `<option value="${escapeHtml(model.id)}">${escapeHtml(modelLabel(model.id))}</option>`).join("");
   if (els.activeModel) els.activeModel.textContent = modelLabel(models[0].id);
   syncMaxOutputControl(models[0]);
-  els.input.disabled = isImageGenerationRunning();
+  els.input.disabled = Boolean(activeChat) || isImageGenerationRunning();
   chatReady = true;
   syncVisionCapability();
   if (getMode() !== "image") setStatus(`Connected to ${modelLabel(models[0].id)}`, "good");
@@ -3711,148 +3883,237 @@ async function loadWebSearchCapability() {
   }
 }
 
-async function sendMessage(content, route = routeRequest()) {
-  const mayCreateArtifacts = route.mode === "auto" || route.agent;
+async function sendMessage(content, route = routeRequest(), resumeIndex = null) {
+  if (activeChat || isImageGenerationRunning()) return;
+  const resumeId = resumeIndex === null ? null : pendingReplyId(messages[resumeIndex]);
+  if (resumeIndex !== null && !resumeId) return;
+  if (!resumeId) {
+    if (!chatReady) {
+      setStatus("Token Gen API model discovery is unavailable", "bad");
+      return;
+    }
+    if (route.research && !researchSupported) {
+      setStatus("Research is currently unavailable", "bad");
+      return;
+    }
+    if (route.web && !webSearchSupported) {
+      setStatus("This question needs current web context, but web search is unavailable", "bad");
+      return;
+    }
+    if (chatIncludesVisionImages() && !visionSupported) {
+      setStatus("The active local model is not running with image understanding", "bad");
+      return;
+    }
+  }
+  const mayCreateArtifacts = Boolean(resumeId) || route.mode === "auto" || route.agent;
+  let recoverable = Boolean(resumeId);
+  const requestId = resumeId || createChatRequestId();
   const sendViewAction = captureHistoryViewAction(historyState);
-  const sendViewIsCurrent = () => historyViewActionIsCurrent(historyState, sendViewAction);
-  if (!chatReady) {
-    setStatus("Token Gen API model discovery is unavailable", "bad");
-    return;
-  }
-  if (route.research && !researchSupported) {
-    setStatus("Research is currently unavailable", "bad");
-    return;
-  }
-  if (route.web && !webSearchSupported) {
-    setStatus("This question needs current web context, but web search is unavailable", "bad");
-    return;
-  }
-  if (chatIncludesVisionImages() && !visionSupported) {
-    setStatus("The active local model is not running with image understanding", "bad");
-    return;
-  }
-  const requestId = createChatRequestId();
+  const streamAbortController = new AbortController();
+  const turn = { controller: streamAbortController, requestId: null, stopping: false };
+  activeChat = turn;
+  const sendViewIsCurrent = () => activeChat === turn
+    && historyViewActionIsCurrent(historyState, sendViewAction);
+  let assistantIndex = resumeIndex;
   let telemetryStage = "payload";
   let telemetryHttpStatus = null;
   let telemetryStreamStarted = false;
-  let visionImages = [];
-  const streamAbortController = new AbortController();
-  const projectScope = route.project
-    ? captureLoadedProjectScope(projectState, historyState.viewGeneration)
-    : null;
-  if (route.project && !projectScope) route = { ...route, project: false };
-  const projectScopeIsValid = () => !route.project
-    || projectScopeIsCurrent(projectState, historyState.viewGeneration, projectScope);
-  els.send.disabled = true;
-  if (attachedVisionImages.length) {
-    setStatus("Preparing images locally...", "busy");
-    const preparedVision = await awaitCurrentSendStep(
-      sendViewIsCurrent,
-      () => prepareVisionImagesForSend(attachedVisionImages),
-      { controller: streamAbortController },
-    );
-    if (!preparedVision.current) return;
-    visionImages = preparedVision.value;
-  }
-  if (!sendViewIsCurrent()) return;
-  if (!projectScopeIsValid()) {
-    if (sendViewIsCurrent()) {
-      setStatus(PROJECT_SCOPE_RETRY_MESSAGE, "bad");
-      updateSendState();
-    }
-    return;
-  }
-  messages.push(createMessage("user", content, { visionImages }));
-  clearAttachedVisionImages({ release: false });
-  renderMessages(true);
-  if (!mayCreateArtifacts) scheduleConversationSave(0);
-  els.send.disabled = true;
-  els.input.disabled = true;
-  setStatus(
-    route.mode === "auto"
-      ? "Choosing how to answer..."
-      : route.agent
-      ? "Agent is planning and choosing tools..."
-      : route.research
-      ? "Checking sources..."
-      : route.web
-        ? "Gathering web context..."
-        : route.project
-          ? `Searching ${projectScope.project.name}...`
-          : "Generating response...",
-    "busy",
-  );
+  let submit = null;
 
-  let assistantIndex = null;
   try {
-    let chatUserId;
-    if (!mayCreateArtifacts) {
-      telemetryStage = "identity";
-      const userIdentity = await awaitCurrentSendStep(
+    if (resumeId) {
+      updateSendState();
+      updateAssistantMessage(assistantIndex, messages[assistantIndex].content, {
+        awaitingReply: true, retryReply: null,
+      });
+    } else {
+      updateSendState();
+      let visionImages = [];
+      const projectScope = route.project
+        ? captureLoadedProjectScope(projectState, historyState.viewGeneration)
+        : null;
+      if (route.project && !projectScope) route = { ...route, project: false };
+      const projectScopeIsValid = () => !route.project
+        || projectScopeIsCurrent(projectState, historyState.viewGeneration, projectScope);
+      await chatDiscovery;
+      if (!sendViewIsCurrent()) return;
+      recoverable = chatResumeSupported && !isLoopbackHost();
+      if (attachedVisionImages.length) {
+        setStatus("Preparing images locally...", "busy");
+        const preparedVision = await awaitCurrentSendStep(
+          sendViewIsCurrent,
+          () => prepareVisionImagesForSend(attachedVisionImages),
+          { controller: streamAbortController },
+        );
+        if (!preparedVision.current) return;
+        visionImages = preparedVision.value;
+      }
+      if (!sendViewIsCurrent()) return;
+      if (!projectScopeIsValid()) {
+        setStatus(PROJECT_SCOPE_RETRY_MESSAGE, "bad");
+        return;
+      }
+      messages.push(createMessage("user", content, { visionImages }));
+      clearAttachedVisionImages({ release: false });
+      renderMessages(true);
+      if (!mayCreateArtifacts && !recoverable) scheduleConversationSave(0);
+      els.send.disabled = true;
+      els.input.disabled = true;
+      setStatus(
+        route.mode === "auto"
+          ? "Choosing how to answer..."
+          : route.agent
+          ? "Agent is planning and choosing tools..."
+          : route.research
+          ? "Checking sources..."
+          : route.web
+            ? "Gathering web context..."
+            : route.project
+              ? `Searching ${projectScope.project.name}...`
+              : "Generating response...",
+        "busy",
+      );
+
+      let chatUserId;
+      if (!mayCreateArtifacts && !recoverable) {
+        telemetryStage = "identity";
+        const userIdentity = await awaitCurrentSendStep(
+          sendViewIsCurrent,
+          () => getChatUserId(),
+          { controller: streamAbortController },
+        );
+        if (!userIdentity.current) return;
+        chatUserId = userIdentity.value;
+      }
+      if (!projectScopeIsValid()) throw new Error(PROJECT_SCOPE_RETRY_MESSAGE);
+      telemetryStage = route.project ? "project_context" : "payload";
+      const preparedProjectStep = route.project
+        ? await awaitCurrentSendStep(
+            sendViewIsCurrent,
+            () => prepareCurrentProjectScope(projectState, historyState.viewGeneration, projectScope, async () => {
+              setStatus(`Searching ${projectScope.project.name}...`, "busy");
+              return retrieveActiveProjectContext(content, projectScope);
+            }),
+            { controller: streamAbortController },
+          )
+        : { current: true, value: null };
+      if (!preparedProjectStep.current) return;
+      const preparedProject = route.project ? preparedProjectStep.value : { current: true, value: null };
+      const projectContext = preparedProject.value;
+      if (route.project && (!preparedProject.current || !projectContext || !projectScopeIsValid())) {
+        throw new Error(PROJECT_SCOPE_RETRY_MESSAGE);
+      }
+      if (route.research) {
+        setStatus("Checking sources...", "busy");
+      } else if (route.web) {
+        setStatus("Gathering web context...", "busy");
+      }
+      const preparedPayload = await awaitCurrentSendStep(
         sendViewIsCurrent,
-        () => getChatUserId(),
+        () => buildPayload(chatUserId, projectContext, route, projectScope),
         { controller: streamAbortController },
       );
-      if (!userIdentity.current) return;
-      chatUserId = userIdentity.value;
-    }
-    if (!projectScopeIsValid()) throw new Error(PROJECT_SCOPE_RETRY_MESSAGE);
-    telemetryStage = route.project ? "project_context" : "payload";
-    const preparedProjectStep = route.project
-      ? await awaitCurrentSendStep(
-          sendViewIsCurrent,
-          () => prepareCurrentProjectScope(projectState, historyState.viewGeneration, projectScope, async () => {
-            setStatus(`Searching ${projectScope.project.name}...`, "busy");
-            return retrieveActiveProjectContext(content, projectScope);
-          }),
-          { controller: streamAbortController },
-        )
-      : { current: true, value: null };
-    if (!preparedProjectStep.current) return;
-    const preparedProject = route.project ? preparedProjectStep.value : { current: true, value: null };
-    const projectContext = preparedProject.value;
-    if (route.project && (!preparedProject.current || !projectContext || !projectScopeIsValid())) {
-      throw new Error(PROJECT_SCOPE_RETRY_MESSAGE);
-    }
-    if (route.research) {
-      setStatus("Checking sources...", "busy");
-    } else if (route.web) {
-      setStatus("Gathering web context...", "busy");
-    }
-
-    const preparedPayload = await awaitCurrentSendStep(
-      sendViewIsCurrent,
-      () => buildPayload(chatUserId, projectContext, route, projectScope),
-      { controller: streamAbortController },
-    );
-    if (!preparedPayload.current) return;
-    const payload = preparedPayload.value;
-    if (!projectScopeIsValid()) throw new Error(PROJECT_SCOPE_RETRY_MESSAGE);
-    assistantIndex = appendAssistantMessage("", { awaitingReply: true });
-    if (mayCreateArtifacts) {
+      if (!preparedPayload.current) return;
+      const payload = preparedPayload.value;
+      if (!projectScopeIsValid()) throw new Error(PROJECT_SCOPE_RETRY_MESSAGE);
+      assistantIndex = appendAssistantMessage("", {
+        awaitingReply: true,
+        ...(recoverable ? { id: `reply-${requestId}` } : {}),
+        projectContext: projectContext?.metadata,
+      });
       const retention = historyState.available ? historyState.currentRetention : "none";
-      payload.artifact_context = { retention };
-      if (retention !== "none") {
+      if (mayCreateArtifacts) payload.artifact_context = { retention };
+      if ((mayCreateArtifacts || recoverable) && retention !== "none") {
         clearTimeout(historyState.saveTimer);
-        await waitForConversationSave();
+        historyState.saveTimer = null;
+        // A slow history store must not strand a healthy chat. Do not
+        // repeat an uncertain write if its acknowledgement never arrives.
+        const saveDeadline = AbortSignal.timeout(8_000);
+        await waitForConversationSave(saveDeadline);
         if (!sendViewIsCurrent()) return;
-        const saved = await saveConversation(sendViewAction);
+        const saved = await saveConversation(sendViewAction, saveDeadline);
         if (!sendViewIsCurrent()) return;
-        if (saved) {
+        if (saved && mayCreateArtifacts) {
           payload.artifact_context.conversation_id = historyState.currentId;
           payload.artifact_context.message_id = messages[assistantIndex].id;
         }
       }
+      if (!projectScopeIsValid()) throw new Error(PROJECT_SCOPE_RETRY_MESSAGE);
+      telemetryStage = "request";
+      submit = async signal => {
+        const response = await awaitCurrentSendStep(
+          sendViewIsCurrent,
+          () => requestChatStream(payload, chatUserId, isLoopbackHost(), fetch, signal, requestId, recoverable),
+          { controller: streamAbortController },
+        );
+        return response.current ? response.value : null;
+      };
     }
-    if (!projectScopeIsValid()) throw new Error(PROJECT_SCOPE_RETRY_MESSAGE);
-    telemetryStage = "request";
-    const streamedResponse = await awaitCurrentSendStep(
-      sendViewIsCurrent,
-      () => requestChatStream(payload, chatUserId, isLoopbackHost(), fetch, streamAbortController.signal, requestId),
-      { controller: streamAbortController },
-    );
-    if (!streamedResponse.current) return;
-    const res = streamedResponse.value;
+    if (recoverable) {
+      turn.requestId = requestId;
+      turn.assistantIndex = assistantIndex;
+      updateSendState();
+    }
+    await deliverChatReply({
+      requestId: recoverable ? requestId : null,
+      submit, signal: streamAbortController.signal,
+      onReconnect: () => setStatus("Checking for the original reply…", "busy"),
+      consume: consumeStream,
+    });
+  } catch (error) {
+    if (sendViewIsCurrent()) {
+      const partial = messages[assistantIndex];
+      if (partial && error instanceof UnconfirmedReply) {
+        updateAssistantMessage(assistantIndex, partial.content, {
+          awaitingReply: false, excludeFromContext: true, retryReply: error.message,
+        });
+        setStatus(error.message, "bad");
+        return;
+      }
+      const accepted = partial?.agentActivity?.artifacts || [];
+      const failure = createMessage("assistant", `Request failed: ${error.message}`, {
+        ...(partial ? {id: partial.id, createdAt: partial.createdAt} : {}),
+        excludeFromContext: true,
+        excludeFromHistory: !accepted.length,
+        isError: true,
+        ...(assistantIndex !== null && messages[assistantIndex]?.agentActivity
+          ? { agentActivity: messages[assistantIndex]?.agentActivity }
+          : {}),
+      });
+      if (assistantIndex !== null) messages[assistantIndex] = failure;
+      else messages.push(failure);
+      for (const artifact of accepted) void refreshMediaResult(failure.id, artifact);
+      setStatus(`Chat request failed: ${error.message}`, "bad");
+      void reportChatClientError(buildChatClientErrorEvent({
+        error,
+        requestId,
+        stage: telemetryStage,
+        httpStatus: telemetryHttpStatus,
+        streamStarted: telemetryStreamStarted,
+        chatMode: route.project
+          ? "project"
+          : route.research
+            ? "research"
+            : route.web
+              ? "web"
+              : route.vision
+                ? "vision"
+                : "chat",
+      }));
+    }
+  } finally {
+    if (sendViewIsCurrent()) {
+      activeChat = null;
+      updateSendState();
+      els.input.disabled = !chatReady;
+      if (!resumeId && !document.hidden) els.input.focus();
+      renderMessages(false);
+      if (!messages[assistantIndex]?.retryReply) scheduleConversationSave(0);
+    }
+  }
+
+  async function consumeStream(res, replay, progress) {
+    if (!sendViewIsCurrent()) return;
     telemetryHttpStatus = res.status;
     telemetryStage = "response";
     if (!res.ok || !res.body) {
@@ -3873,7 +4134,6 @@ async function sendMessage(content, route = routeRequest()) {
       throw new Error(apiErrorMessage(errorPayload, "Chat stream request failed"));
     }
 
-    if (projectContext?.metadata) attachProjectContext(assistantIndex, projectContext.metadata);
     let assistantText = "";
     let reasoningSeen = false;
     let assistantReasoningContent = "";
@@ -3884,7 +4144,8 @@ async function sendMessage(content, route = routeRequest()) {
     telemetryStage = "stream";
     telemetryStreamStarted = true;
 
-    while (true) {
+    let complete = false;
+    while (!complete) {
       const readResult = await awaitCurrentSendStep(
         sendViewIsCurrent,
         () => reader.read(),
@@ -3893,8 +4154,9 @@ async function sendMessage(content, route = routeRequest()) {
       if (!readResult.current) return;
       const { value, done } = readResult.value;
       if (done) break;
+      progress();
       buffer += decoder.decode(value, { stream: true });
-      const events = buffer.split("\n\n");
+      const events = buffer.split(/\r?\n\r?\n/);
       buffer = events.pop() || "";
 
       for (const event of events) {
@@ -3904,12 +4166,18 @@ async function sendMessage(content, route = routeRequest()) {
           .map((line) => line.slice(5).trim());
         if (!dataLines.length) continue;
         const data = dataLines.join("\n");
-        if (data === "[DONE]") continue;
+        if (data === "[DONE]") {
+          complete = true;
+          break;
+        }
         let chunk;
         try {
           chunk = JSON.parse(data);
         } catch {
-          continue;
+          throw new Error("Token Gen returned an invalid stream event.");
+        }
+        if ((chunk.type === "error" || /^event:\s*error\s*$/m.test(event)) && !chunk.error) {
+          throw new Error(apiErrorMessage(chunk, "The chat request failed."));
         }
         const hasAgentActivity = mayCreateArtifacts && (
           chunk.type === "agent_step"
@@ -3969,11 +4237,12 @@ async function sendMessage(content, route = routeRequest()) {
         const token = typeof delta.content === "string" ? delta.content : "";
         if (token) {
           assistantText += token;
-          if (assistantText.trim()) updateAssistantMessage(assistantIndex, assistantText);
+          if (!replay && assistantText.trim()) updateAssistantMessage(assistantIndex, assistantText);
         }
       }
     }
 
+    if (!complete && recoverable) return false;
     if (!assistantText.trim() && !agentActivity.artifacts.length) {
       throw new Error(reasoningSeen
         ? "The model reasoned but did not return a usable final answer."
@@ -3983,6 +4252,8 @@ async function sendMessage(content, route = routeRequest()) {
     telemetryStage = "finalize";
     updateAssistantMessage(assistantIndex, assistantText, {
       awaitingReply: false,
+      excludeFromContext: false,
+      retryReply: null,
       reasoningContent: assistantReasoningContent,
       ...(messages[assistantIndex].agentActivity ? { agentActivity } : {}),
     });
@@ -3990,48 +4261,7 @@ async function sendMessage(content, route = routeRequest()) {
     for (const artifact of agentActivity.artifacts) {
       void refreshMediaResult(messages[assistantIndex].id, artifact);
     }
-  } catch (error) {
-    if (sendViewIsCurrent()) {
-      const partial = messages[assistantIndex];
-      const accepted = partial?.agentActivity?.artifacts || [];
-      const failure = createMessage("assistant", `Request failed: ${error.message}`, {
-        ...(partial ? {id: partial.id, createdAt: partial.createdAt} : {}),
-        excludeFromContext: true,
-        excludeFromHistory: !accepted.length,
-        isError: true,
-        ...(assistantIndex !== null && messages[assistantIndex]?.agentActivity
-          ? { agentActivity: messages[assistantIndex]?.agentActivity }
-          : {}),
-      });
-      if (assistantIndex !== null) messages[assistantIndex] = failure;
-      else messages.push(failure);
-      for (const artifact of accepted) void refreshMediaResult(failure.id, artifact);
-      setStatus(`Chat request failed: ${error.message}`, "bad");
-      void reportChatClientError(buildChatClientErrorEvent({
-        error,
-        requestId,
-        stage: telemetryStage,
-        httpStatus: telemetryHttpStatus,
-        streamStarted: telemetryStreamStarted,
-        chatMode: route.project
-          ? "project"
-          : route.research
-            ? "research"
-            : route.web
-              ? "web"
-              : route.vision
-                ? "vision"
-                : "chat",
-      }));
-    }
-  } finally {
-    if (sendViewIsCurrent()) {
-      updateSendState();
-      els.input.disabled = !chatReady;
-      els.input.focus();
-      renderMessages(false);
-      scheduleConversationSave(0);
-    }
+    return true;
   }
 }
 
@@ -4624,8 +4854,42 @@ function applyRestyleDefaults() {
   syncImageEditStrengthValue();
 }
 
+// Only an explicit Stop cancels server work. Navigation detaches the reader.
+async function stopChatReply(turn) {
+  if (!turn.requestId || turn.stopping) return;
+  turn.stopping = true;
+  updateSendState();
+  try {
+    const res = await apiFetch(JOBS_API_PATH + "/chat/" + encodeURIComponent(turn.requestId), {
+      method: "DELETE", credentials: "include", signal: AbortSignal.timeout(15000),
+    });
+    if (activeChat !== turn) return;
+    if (res.status === 409) {
+      setStatus("Reply already finished. Waiting for delivery…", "busy");
+      return;
+    }
+    if (res.status !== 204 && res.status !== 410) throw new Error();
+    turn.controller.abort();
+    updateAssistantMessage(turn.assistantIndex, "Reply stopped.", {
+      awaitingReply: false, excludeFromContext: true, excludeFromHistory: true,
+    });
+    setStatus("Reply stopped", "neutral");
+  } catch {
+    if (activeChat === turn) setStatus("Couldn’t confirm Stop. Still checking for the reply…", "busy");
+  } finally {
+    if (activeChat === turn) {
+      turn.stopping = false;
+      updateSendState();
+    }
+  }
+}
+
 els.form.addEventListener("submit", (event) => {
   event.preventDefault();
+  if (activeChat) {
+    if (event.submitter === els.send) void stopChatReply(activeChat);
+    return;
+  }
   if (activeImageAbortController) {
     activeImageAbortController.abort();
     els.send.disabled = true;
@@ -4915,6 +5179,7 @@ els.historyList.addEventListener("click", (event) => {
 
 els.historyRetention.addEventListener("change", async () => {
   const retention = els.historyRetention.value;
+  if (retention === "none") rememberPendingChat(null);
   historyState.retentionChanged = true;
   historyState.defaultRetention = retention;
   historyState.currentRetention = retention;
@@ -5179,6 +5444,12 @@ els.jobsList.addEventListener("click", async (event) => {
 });
 
 els.thread.addEventListener("click", (event) => {
+  const check = event.target.closest("[data-check-reply]");
+  if (check) {
+    const index = Number(check.dataset.checkReply);
+    if (messages[index]?.retryReply) void sendMessage("", {}, index);
+    return;
+  }
   const attachAction = event.target.closest('[data-chat-action="attach-document"]');
   if (attachAction) {
     els.documents.click();
@@ -5357,6 +5628,7 @@ els.imageMaskPreview.addEventListener("click", (event) => {
 });
 
 els.clear.addEventListener("click", async () => {
+  detachChatReader();
   const newChatAction = beginHistoryViewAction(historyState);
   Object.assign(historyState, newChatAction.state);
   if (historyState.available && historyState.currentRetention !== "none") {
@@ -5403,10 +5675,10 @@ renderBackgroundJobs();
 syncImageEditStrengthValue();
 syncModeUI();
 syncWebUI();
-loadConversationHistory();
+loadConversationHistory().then(reopenPendingChat);
 loadProjects();
 loadBackgroundJobs();
-loadProjectVideoCapability();
+const chatDiscovery = loadProjectVideoCapability();
 loadModels().catch((error) => {
   setStatus(error.message, "bad");
 });
