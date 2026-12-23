@@ -423,7 +423,7 @@ test("chat renders a disabled real scanned-PDF project action and New Chat clear
   const flushIndex = open.indexOf("await flushConversationSave(conversationAction)");
   const guardIndex = open.indexOf("if (!historyViewActionIsCurrent(historyState, conversationAction)) return;", flushIndex);
   const openingStatusIndex = open.indexOf('setHistoryStatus("Opening..."');
-  const openRequestIndex = open.indexOf("await historyRequest", flushIndex);
+  const openRequestIndex = open.indexOf("await readHistory(", flushIndex);
   assert.ok(flushIndex >= 0 && guardIndex > flushIndex && guardIndex < openingStatusIndex && openRequestIndex > guardIndex,
     "a superseded open must stop after saving and before status or GET");
   assert.match(source, /const active = loadedActiveProject\(projectState\)/);
@@ -442,6 +442,6 @@ test("chat renders a disabled real scanned-PDF project action and New Chat clear
   assert.match(send, /awaitCurrentSendStep\(\s*sendViewIsCurrent,\s*\(\) => requestChatStream\(/, "The response await must stop stale sends before response handling.");
   assert.match(send, /awaitCurrentSendStep\(\s*sendViewIsCurrent,\s*\(\) => reader\.read\(\),/, "Every reader await must stop stale chunks before UI mutation.");
   assert.doesNotMatch(send, /!route\.project \|\| sendViewIsCurrent\(\)/, "Ordinary chat failures must not update a newer conversation.");
-  assert.match(send, /if \(sendViewIsCurrent\(\)\) \{\s*const failure/, "Only the current send may append a failure.");
+  assert.match(send, /if \(sendViewIsCurrent\(\)\) \{\s*const partial = messages\[assistantIndex\];[^]*?const failure = createMessage\("assistant",/, "Only the current send may append a failure.");
   assert.match(source, /pagehide/);
 });

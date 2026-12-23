@@ -2020,6 +2020,43 @@ body.chat-page {
   text-transform: none;
 }
 
+.chat-table-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+  margin: 0 0 14px;
+  border: 1px solid var(--chat-border);
+  border-radius: 8px;
+}
+
+.chat-table-scroll:focus-visible {
+  outline: 2px solid var(--chat-blue);
+  outline-offset: 2px;
+}
+
+.chat-table-scroll table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.94rem;
+  line-height: 1.5;
+}
+
+.chat-table-scroll :is(th, td) {
+  min-width: 9rem;
+  padding: 10px 12px;
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.chat-table-scroll th {
+  background: var(--chat-raised);
+  color: var(--chat-text);
+}
+
+.chat-table-scroll td { border-top: 1px solid var(--chat-border); }
+.chat-table-scroll .align-center { text-align: center; }
+.chat-table-scroll .align-right { text-align: right; }
+
 .chat-content > :first-child {
   margin-top: 0;
 }
