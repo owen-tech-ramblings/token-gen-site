@@ -5,7 +5,7 @@ import { sourceReadingLabel, publicWebNotices, webSearchStatus } from "./chat-we
 import { normalizeWebRouteOptions } from "./chat-web-options.mjs";
 import { requestChatStream, deliverChatReply, UnconfirmedReply } from "./chat-transport-options.mjs?v=history-20261224";
 import {
-  pendingReplyId, hasHistoryGap, checkConversation, savedReplyTarget, reconcileReply,
+  pendingReplyId, hasHistoryGap, checkConversation, savedReplyTarget, reconcileReply, historyConflictPatch,
 } from "./chat-history-replies.mjs?v=20261224";
 import {
   mergeAgentActivity,
@@ -2626,8 +2626,11 @@ function useSavedReply(conversation, etag, replyId, submitted = null) {
   });
   messages.push(...restored.slice(local.length));
   historyState.currentVersion = etag || conversation.version;
-  historyState.currentRetention = conversation.retention;
-  els.historyRetention.value = conversation.retention;
+  if (historyState.currentRetention === historyState.savedBaseline?.retention) {
+    historyState.currentRetention = conversation.retention;
+    els.historyRetention.value = conversation.retention;
+  }
+  historyState.savedBaseline = historySummary(conversation);
   upsertHistorySummary(conversation);
   renderMessages(false);
   if (tail) return true;
@@ -2656,6 +2659,7 @@ async function saveConversation(expectedAction = captureHistoryViewAction(histor
   const currentId = historyState.currentId;
   const currentVersion = historyState.currentVersion;
   const savedProject = historyState.openedProject;
+  const baseline = historyState.savedBaseline;
   const completing = currentMessages().find(m => m.completingReply);
   const activeProject = loadedActiveProject(projectState);
   const body = {
@@ -2683,23 +2687,23 @@ async function saveConversation(expectedAction = captureHistoryViewAction(histor
         if (!actionIsCurrent()) return false;
         const remoteConversation = checkConversation(latest.json.conversation, currentId);
         const replyId = completing?.id || storedMessages.at(-1)?.id;
-        if (useSavedReply(remoteConversation, latest.etag, replyId, storedMessages)) return false;
-        const update = reconcileReply(remoteConversation, storedMessages, replyId);
-        if (!update?.messages) {
+        const patch = historyConflictPatch(baseline, remoteConversation, body, replyId);
+        if (!patch || historyState.currentRetention === "none" || historyState.currentId !== currentId) {
           setHistoryStatus("Chat changed elsewhere", "bad", "This tab has unsaved changes. Reopen the chat to see the saved version.");
           return false;
         }
-        result = await request(`/${encodeURIComponent(currentId)}`, {
+        result = Object.keys(patch).length ? await request(`/${encodeURIComponent(currentId)}`, {
           method: "PUT",
           headers: { "if-match": latest.etag || remoteConversation.version },
-          body: JSON.stringify({ messages: update.messages }),
-        });
-        if (!actionIsCurrent()) return false;
+          body: JSON.stringify(patch),
+        }) : latest;
+        if (!actionIsCurrent() || historyState.currentId !== currentId) return false;
         const committed = checkConversation(result.json.conversation, currentId);
-        if (useSavedReply(committed, result.etag, replyId, storedMessages)) return committed;
-        // A newer local turn arrived while this save was in flight. Do not
-        // advance the version behind it or overwrite the newer remote turns.
-        return false;
+        const adopted = useSavedReply(committed, result.etag, replyId, storedMessages);
+        if (!adopted && committed.messages.length > storedMessages.length) {
+          setHistoryStatus("Chat changed elsewhere", "bad", "Reopen this chat to see the latest saved turns.");
+          return false;
+        }
       }
     } else {
       result = await request("", { method: "POST", body: JSON.stringify(body) });
@@ -2712,11 +2716,12 @@ async function saveConversation(expectedAction = captureHistoryViewAction(histor
     const saved = applySavedConversationResult(historyState, expectedAction, conversation, result.etag || conversation.version);
     if (!saved.applied) return false;
     Object.assign(historyState, saved.state);
+    historyState.savedBaseline = historySummary(conversation);
     upsertHistorySummary(conversation);
     if (historyState.currentRetention !== "none") {
       rememberPendingChat(activeChat && pendingReplyId(storedMessages.at(-1)) ? conversation.id : null);
     }
-    setHistoryStatus("Saved", "good", retention === "forever"
+    setHistoryStatus("Saved", "good", conversation.retention === "forever"
       ? "This chat is encrypted and kept until you delete it."
       : "This chat is encrypted and kept for 30 days after its latest update.");
     return conversation;
@@ -2820,6 +2825,7 @@ async function openStoredConversation(id) {
       ? conversation.messages.map(restoredHistoryMessage)
       : [welcomeMessage()];
     historyState.currentId = conversation.id;
+    historyState.savedBaseline = historySummary(conversation);
     historyState.currentVersion = etag || conversation.version;
     historyState.currentRetention = conversation.retention;
     els.historyRetention.value = historyState.currentRetention;
@@ -2872,6 +2878,7 @@ async function deleteStoredConversation(id, ask = true) {
       historyState.currentId = null;
       historyState.currentVersion = null;
       historyState.openedProject = null;
+      historyState.savedBaseline = null;
       historyState.currentRetention = "none";
       els.historyRetention.value = "none";
     }
@@ -5729,6 +5736,7 @@ els.clear.addEventListener("click", async () => {
   historyState.currentVersion = null;
   historyState.retentionChanged = false;
   historyState.openedProject = null;
+  historyState.savedBaseline = null;
   historyState.currentRetention = historyState.available ? historyState.defaultRetention : "none";
   els.historyRetention.value = historyState.currentRetention;
   uploadedDocuments = [];

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { checkConversation, hasHistoryGap, pendingReplyId, reconcileReply, savedReplyTarget } from "../chat-history-replies.mjs";
+import { checkConversation, hasHistoryGap, pendingReplyId, reconcileReply, savedReplyTarget, historyConflictPatch } from "../chat-history-replies.mjs";
 import { requestChatStream } from "../chat-transport-options.mjs";
 import bridge from "../cloudflare/private-api-bridge/worker.js";
 
@@ -76,4 +76,20 @@ test("Saved history reconciles one pending answer while preserving the authorita
   assert.equal(reconcileReply(record,[{...question,id:randomUUID()},local[1]],pending.id),undefined);
   assert.equal(reconcileReply(record,[{...question,content:"Other question"},local[1]],pending.id),undefined);
   assert.equal(reconcileReply(record,local,"reply-"+randomUUID()),undefined);
+
+  // A failed final PUT can leave the next local question ahead of the saved
+  // answer. Retain the saved metadata when appending this exact suffix.
+  const saved = {...record, messages:record.messages.slice(0,2)};
+  const base = {id:record.id, retention:"30_days", message_count:2};
+  const longer = {retention:"30_days", messages:[question,{...pending,content:saved.messages[1].content},...later]};
+  const suffix = historyConflictPatch(base,saved,longer,later[1].id);
+  assert.deepEqual(suffix.messages.slice(2),later);
+  assert.deepEqual(suffix.messages[1].project_context,saved.messages[1].project_context);
+  assert.equal(historyConflictPatch({...base,message_count:4},saved,longer,later[1].id),null);
+  assert.equal(historyConflictPatch(base,saved,{...longer,messages:[{...question,id:randomUUID()},...longer.messages.slice(1)]},later[1].id),null);
+
+  const metadata={retention:"forever",project_id:randomUUID(),project_name:"Files"};
+  assert.deepEqual(historyConflictPatch(base,record,{messages:local,...metadata},pending.id),metadata);
+  assert.equal(historyConflictPatch(base,{...record,project_id:randomUUID()},{messages:local,...metadata},pending.id),null);
+  assert.equal(historyConflictPatch(base,record,{messages:local,retention:"none"},pending.id),null);
 });

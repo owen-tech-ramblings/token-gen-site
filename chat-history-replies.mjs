@@ -63,3 +63,35 @@ export function reconcileReply(record, local, id) {
   }
   return {complete:false, messages};
 }
+
+// Rebase only changes made by this tab. An empty patch means the latest
+// version already has our change. A null result is an unsafe conflict.
+export function historyConflictPatch(base, record, body, replyId) {
+  if (!base || base.id !== record.id || !["30_days","forever"].includes(body.retention)) return null;
+  const patch = {};
+  if (body.retention !== base.retention && body.retention !== record.retention) {
+    patch.retention = body.retention;
+  }
+  const sameProject = (a,b) => (a.project_id || null) === (b.project_id || null)
+    && (a.project_name || null) === (b.project_name || null);
+  if (!sameProject(body,record)) {
+    if (!sameProject(base,record)) return null;
+    patch.project_id = body.project_id;
+    patch.project_name = body.project_name;
+  }
+  const local = body.messages;
+  const saved = record.messages;
+  const sameTurn = (m,other) => Boolean(m.id && m.id === other?.id
+    && m.role === other.role && m.content === other.content);
+  if (local.length > saved.length) {
+    if (!saved.length || saved.length < base.message_count || !saved.every((m,i) => sameTurn(m,local[i]))) return null;
+    // Preserve server citations, images and project metadata on the prefix.
+    // Omitted artifact references stay bound by their stable message IDs.
+    patch.messages = saved.map(({artifacts,...m}) => m).concat(local.slice(saved.length));
+    return patch;
+  }
+  const update = reconcileReply(record,local,replyId);
+  if (update?.messages) patch.messages = update.messages;
+  else if (!update?.complete && (saved.length !== local.length || !saved.every((m,i) => sameTurn(m,local[i])))) return null;
+  return patch;
+}

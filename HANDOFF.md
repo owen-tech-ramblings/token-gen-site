@@ -16,8 +16,9 @@ continues saving successful responses and respects version conflicts.
 Against the PR 34 baseline, the history fixture saw three unintended writes
 and missed a newer reply. The same sequence now restores four turns with zero
 writes and zero generations. A separate intentional fixture send verifies a
-server completion race, including a later turn, citations and reload. No
-live chats were rewritten, regenerated or deleted. No original answer can
+server completion race, including a later turn, citations and reload. A second
+send verifies that a stale version can append a matching follow-up. A retention
+conflict sends only the selected preference. No live chats were rewritten, regenerated or deleted. No original answer can
 be inferred from a question alone. A signed human browser was unavailable
 for an account-specific check at authoring time.
 

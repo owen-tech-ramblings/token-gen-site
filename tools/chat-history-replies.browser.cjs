@@ -40,7 +40,7 @@ async function verify(browser,options) {
   const page=await browser.newPage(options);
   page.setDefaultTimeout(5500);
   const writes=[],generations=[],errors=[],reads=[];
-  let otherTab=false, submitted=false, serverCopy;
+  let otherTab=false, submitted=false, appendPhase=false, serverCopy;
   page.on("pageerror",e=>errors.push(e.message));
   await page.route("**/*",async route=>{
     const req=route.request(),{origin,pathname}=new URL(req.url());
@@ -62,6 +62,10 @@ async function verify(browser,options) {
       assert.equal(serverCopy.messages.at(-1).id,"reply-"+req.headers()["x-token-gen-request-id"]);
       assert.equal(serverCopy.messages.at(-1).content,"");
       const delta={choices:[{delta:{content:"Stream answer"}}]};
+      if (appendPhase) {
+        const final={choices:[{delta:{content:"Last answer"}}]};
+        return route.fulfill({contentType:"text/event-stream",body:"data: "+JSON.stringify(final)+"\n\ndata: [DONE]\n\n"});
+      }
       // Server finishes before the tab saves and a second client adds a turn.
       serverCopy.version=randomUUID();
       serverCopy.messages.at(-1).content="Stream answer";
@@ -70,14 +74,36 @@ async function verify(browser,options) {
       serverCopy.message_count=serverCopy.messages.length;
       return route.fulfill({contentType:"text/event-stream",body:"data: "+JSON.stringify(delta)+"\n\ndata: [DONE]\n\n"});
     }
+    if(pathname.endsWith("/conversations/preferences")) {
+      assert.equal(req.postDataJSON().retention,"forever");
+      serverCopy.version=randomUUID();
+      return route.fulfill({json:{ok:true}});
+    }
     if(pathname.includes("/conversations") && !pathname.endsWith("/client-errors")) {
       if(req.method()!=="GET")writes.push(req.method());
       assert.equal(req.headers()["x-token-gen-api-version"],"3.0");
       if(submitted && pathname.endsWith("/"+bare.id)) {
         if(req.method()==="PUT") {
           if(serverCopy) {
-            assert.notEqual(req.headers()["if-match"],serverCopy.version);
-            return route.fulfill({status:409,json:{error:{code:"version_conflict"}}});
+            if(req.headers()["if-match"]!==serverCopy.version) {
+              return route.fulfill({status:409,json:{error:{code:"version_conflict"}}});
+            }
+            if (appendPhase) {
+              const body=req.postDataJSON();
+              assert.equal(body.messages.length,7);
+              assert.equal(body.messages[4].content,"Newer answer");
+              assert.equal(body.messages[5].content,"Another follow-up");
+              if (!body.messages[6].content) {
+                assert.deepEqual(Object.keys(body),["messages"]);
+                assert.equal(body.messages[2].citations[0].title,"Saved link");
+              }
+              serverCopy={...serverCopy,...body,message_count:7,version:randomUUID()};
+              return route.fulfill({json:{ok:true,conversation:serverCopy}});
+            }
+            assert.deepEqual(req.postDataJSON(),{retention:"forever"});
+            serverCopy.retention="forever";
+            serverCopy.version=randomUUID();
+            return route.fulfill({json:{ok:true,conversation:serverCopy}});
           }
           const body=req.postDataJSON();
           assert.equal(req.headers()["if-match"],bare.version);
@@ -160,7 +186,29 @@ async function verify(browser,options) {
   assert.deepEqual(writes,["PUT","PUT"]);
   assert.deepEqual(generations,["POST"]);
   assert.deepEqual(errors,[]);
-  console.log("History passed",options.viewport.width,"px",reads.length,"fixture detail reads, one intentional new send, no fork");
+  await page.locator("#chatHistoryRetention").evaluate(select=>{
+    select.value="forever";
+    select.dispatchEvent(new Event("change",{bubbles:true}));
+  });
+  await page.waitForFunction(()=>document.querySelector("#chatPrivacyStatus").textContent.includes("until you delete"),null,{timeout:2000});
+  assert.equal(serverCopy.retention,"forever");
+  assert.equal(serverCopy.messages.length,5);
+  assert.deepEqual(writes,["PUT","PUT","PUT","PUT"]);
+  assert.deepEqual(generations,["POST"]);
+  // The server stored the exact prefix, but the tab missed its new ETag.
+  serverCopy.version=randomUUID();
+  appendPhase=true;
+  await page.locator('[data-chat-mode="chat"]').click();
+  await page.locator("#chatInput").fill("Another follow-up");
+  await page.locator("#chatSend").click();
+  await page.getByText("Last answer",{exact:true}).waitFor();
+  await page.waitForFunction(()=>document.querySelector("#chatHistoryStatus").textContent==="Saved");
+  assert.equal(serverCopy.messages.at(-1).content,"Last answer");
+  assert.equal(serverCopy.retention,"forever");
+  assert.deepEqual(writes,Array(7).fill("PUT"));
+  assert.deepEqual(generations,["POST","POST"]);
+  assert.deepEqual(errors,[]);
+  console.log("History passed",options.viewport.width,"px",reads.length,"fixture detail reads, two intentional sends, no fork");
   await page.close();
 }
 (async()=>{
